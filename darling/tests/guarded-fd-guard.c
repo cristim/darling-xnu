@@ -104,6 +104,17 @@ int main(void) {
 	/* O_CLOEXEC is required, as in XNU */
 	CHECK_ERRNO(guarded_open_np(path, &g, GUARD_DUP, O_RDWR | O_CREAT, 0600), EINVAL);
 
+	/* change_fdguard_np takes the old guard and its flags only when they are the recorded ones */
+	a = open(path, O_RDWR);
+	CHECK(a >= 0);
+	CHECK(change_fdguard_np(a, NULL, 0, &g, GUARD_DUP, &fl) == 0);
+	CHECK_ERRNO(change_fdguard_np(a, &bad, GUARD_DUP, NULL, 0, &fl), EPERM);
+	CHECK_ERRNO(change_fdguard_np(a, &g, GUARD_DUP | GUARD_CLOSE, NULL, 0, &fl), EPERM);
+	CHECK_ERRNO(change_fdguard_np(a, &bad, GUARD_DUP, &g2, GUARD_DUP, &fl), EPERM);
+	CHECK_ERRNO(guarded_close_np(a, &bad), EPERM);
+	CHECK(change_fdguard_np(a, &g, GUARD_DUP, NULL, 0, &fl) == 0);
+	close(a);
+
 	/* a fork child has no descriptor that guarded_open_np or guarded_kqueue_np made, nor one guarded with GUARD_CLOSE */
 	int opened = guarded_open_np(path, &g, GUARD_DUP, OPEN_FLAGS, 0600);
 	int kqf = guarded_kqueue_np(&g, GUARD_DUP);

@@ -14,6 +14,6 @@ long sys_guarded_close_np(int fd, const uint64_t* guardid)
 	if (error)
 		return error;
 
-	// sys_close also forgets the guard
-	return sys_close(fd);
+	// not a cancellation point, as in XNU; closing also forgets the guard
+	return sys_close_nocancel(fd);
 }

@@ -16,3 +16,7 @@ darling shell /Volumes/SystemRoot/absolute/path/to/guarded-write-np
 
 It prints `PASS: ...` or `FAIL line N: ...`. Before the change the first call prints
 `Unimplemented syscall (485)` and fails.
+
+Known gap, pinned by `guarded-pwrite-append.c`: `pwrite64` appends on an `O_APPEND` descriptor, XNU's
+`pwrite` ignores `O_APPEND`, so `guarded_pwrite_np` appends too. Not fixed because the Linux flag that
+turns it off (`RWF_NOAPPEND`, `pwritev2`) needs Linux 6.9 and the plain `pwrite` path has the same gap.

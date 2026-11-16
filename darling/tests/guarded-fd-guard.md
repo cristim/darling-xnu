@@ -20,7 +20,8 @@ The guards live in a table of their own (one slot per descriptor number up to 26
 so any number of guarded descriptors works and they cannot take a slot from the internal guards. Like
 XNU's, `guarded_open_np` requires `O_CLOEXEC`, and a fork child does not have the descriptors that
 `guarded_open_np` and `guarded_kqueue_np` made, nor those guarded with `GUARD_CLOSE` (XNU's O_CLOFORK).
+`change_fdguard_np` fails with `EPERM` when the old guard or its flags differ from the recorded ones.
 
 Not modelled: a plain `close`, `dup` or `write` on a descriptor whose guardflags forbid it raises a guard
-exception in XNU and kills the process; here it succeeds. `change_fdguard_np` still does not compare the
-old guard it is given with the recorded one.
+exception in XNU and kills the process; here it succeeds. `change_fdguard_np` does not fail a guarded
+descriptor called without its guard, or an unguarded one called with a guard (`EINVAL` in XNU).
