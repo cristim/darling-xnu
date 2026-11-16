@@ -314,7 +314,10 @@ void guard_table_postfork_child(void) {
 	// XNU's guarded_open_np adds O_CLOFORK: the child has none of those descriptors
 	for (int fd = 0; fd < user_guards_end; ++fd) {
 		if (user_guards[fd].attrs & DARLING_GUARD_CLOFORK) {
-			close_internal(fd);
+			// libkqueue's atfork handler closes a kqueue itself; closing it here too would close whatever took the number
+			if ((user_guards[fd].attrs & DARLING_GUARD_KQUEUE) == 0) {
+				close_internal(fd);
+			}
 			user_guards[fd].guard = 0;
 			user_guards[fd].attrs = 0;
 		}
