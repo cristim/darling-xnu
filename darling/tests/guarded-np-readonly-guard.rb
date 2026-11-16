@@ -13,6 +13,7 @@ bodies = %w[open close kqueue].map do |kind|
 end
 program = <<~C
   #include <errno.h>
+  #include <fcntl.h>
   #include <stdint.h>
   #include <stdio.h>
   #include <string.h>
@@ -25,17 +26,22 @@ program = <<~C
   #{guard_args}
   static long sys_open(const char *path, int flags, unsigned int mode) { (void)path; (void)flags; (void)mode; return 3; }
   static long sys_close(int fd) { (void)fd; return 0; }
+  static long sys_close_nocancel(int fd) { (void)fd; return 0; }
+  #define DARLING_GUARD_CLOFORK (1u << 31)
   static long sys_kqueue(void) { return 4; }
+  // the guard table and the guard lookup are covered by their own tests; only the guard read is real here
+  static int guard_table_user_set(int fd, uint64_t guard, unsigned int attrs) { (void)fd; (void)guard; (void)attrs; return 0; }
+  static long guarded_fd_lookup(int fd, const uint64_t* guard) { (void)fd; return guard_args_readable(guard); }
   #{bodies.join("\n")}
   int main(void) {
       uint64_t *guard = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
       if (guard == MAP_FAILED) return 2;
       *guard = 0x1122334455667788ULL;
       mprotect(guard, 4096, PROT_READ);
-      if (sys_guarded_open_np("/x", guard, 3, 0, 0) != 3 || sys_guarded_kqueue_np(guard, 3) != 4 ||
+      if (sys_guarded_open_np("/x", guard, 3, O_CLOEXEC, 0) != 3 || sys_guarded_kqueue_np(guard, 3) != 4 ||
           sys_guarded_close_np(3, guard) != 0 || *guard != 0x1122334455667788ULL)
           return 1;
-      if (sys_guarded_open_np("/x", NULL, 3, 0, 0) != -EFAULT || sys_guarded_kqueue_np(NULL, 3) != -EFAULT ||
+      if (sys_guarded_open_np("/x", NULL, 3, O_CLOEXEC, 0) != -EFAULT || sys_guarded_kqueue_np(NULL, 3) != -EFAULT ||
           sys_guarded_close_np(3, NULL) != -EFAULT)
           return 3;
       long ps = sysconf(_SC_PAGESIZE);
@@ -47,27 +53,29 @@ program = <<~C
       uint64_t *unmapped = (uint64_t*) (two + ps);
       uint64_t *none = (uint64_t*) (two + ps);
       munmap(two + ps, ps);
-      if (sys_guarded_open_np("/x", unmapped, 3, 0, 0) != -EFAULT || sys_guarded_kqueue_np(unmapped, 3) != -EFAULT)
+      if (sys_guarded_open_np("/x", unmapped, 3, O_CLOEXEC, 0) != -EFAULT || sys_guarded_kqueue_np(unmapped, 3) != -EFAULT)
           return 7;
-      if (sys_guarded_open_np("/x", gap, 3, 0, 0) != -EFAULT || sys_guarded_kqueue_np(gap, 3) != -EFAULT)
+      if (sys_guarded_open_np("/x", gap, 3, O_CLOEXEC, 0) != -EFAULT || sys_guarded_kqueue_np(gap, 3) != -EFAULT)
           return 7;
       if (mmap(two + ps, ps, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return 2;
-      if (sys_guarded_open_np("/x", none, 3, 0, 0) != -EFAULT || sys_guarded_kqueue_np(none, 3) != -EFAULT)
+      if (sys_guarded_open_np("/x", none, 3, O_CLOEXEC, 0) != -EFAULT || sys_guarded_kqueue_np(none, 3) != -EFAULT)
           return 8;
-      if (sys_guarded_open_np("/x", rw, 3, 0, 0) != 3 || sys_guarded_kqueue_np(rw, 3) != 4)
+      if (sys_guarded_open_np("/x", rw, 3, O_CLOEXEC, 0) != 3 || sys_guarded_kqueue_np(rw, 3) != 4)
           return 9;
-      if (sys_guarded_open_np("/x", NULL, 0, 0, 0) != -EINVAL || sys_guarded_kqueue_np(NULL, 1) != -EINVAL ||
-          sys_guarded_open_np("/x", unmapped, 1, 0, 0) != -EINVAL)
+      if (sys_guarded_open_np("/x", guard, 3, 0, 0) != -EINVAL)   /* no O_CLOEXEC: checked before the guard */
+          return 11;
+      if (sys_guarded_open_np("/x", NULL, 0, O_CLOEXEC, 0) != -EINVAL || sys_guarded_kqueue_np(NULL, 1) != -EINVAL ||
+          sys_guarded_open_np("/x", unmapped, 1, O_CLOEXEC, 0) != -EINVAL)
           return 10;
       uint64_t zero = 0;
-      if (sys_guarded_open_np("/x", &zero, 3, 0, 0) != -EINVAL || sys_guarded_kqueue_np(&zero, 3) != -EINVAL)
+      if (sys_guarded_open_np("/x", &zero, 3, O_CLOEXEC, 0) != -EINVAL || sys_guarded_kqueue_np(&zero, 3) != -EINVAL)
           return 4;
       uint64_t one = 1;
       unsigned bad[] = { 0, 1, 1u << 2, 3 | (1u << 5), 3 | (1u << 31) };
       for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i)
-          if (sys_guarded_open_np("/x", &one, bad[i], 0, 0) != -EINVAL || sys_guarded_kqueue_np(&one, bad[i]) != -EINVAL)
+          if (sys_guarded_open_np("/x", &one, bad[i], O_CLOEXEC, 0) != -EINVAL || sys_guarded_kqueue_np(&one, bad[i]) != -EINVAL)
               return 5;
-      if (sys_guarded_open_np("/x", &one, 0x1f, 0, 0) != 3 || sys_guarded_kqueue_np(&one, 2) != 4)
+      if (sys_guarded_open_np("/x", &one, 0x1f, O_CLOEXEC, 0) != 3 || sys_guarded_kqueue_np(&one, 2) != 4)
           return 6;
       puts("PASS: the guard is only read, NULL, unmapped and PROT_NONE guards are EFAULT, zero guard and bad guardflags are EINVAL");
       return 0;
