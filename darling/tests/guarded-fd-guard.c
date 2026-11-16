@@ -6,6 +6,8 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 typedef uint64_t guardid_t;
@@ -17,6 +19,7 @@ extern int change_fdguard_np(int fd, const guardid_t *guard, unsigned guardflags
 
 #define GUARD_CLOSE (1u << 0)
 #define GUARD_DUP (1u << 1)
+#define MANY 1500
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 #define CHECK_ERRNO(call, e) CHECK((call) == -1 && errno == (e))
 #define OPEN_FLAGS (O_RDWR | O_CREAT | O_CLOEXEC)
@@ -82,6 +85,67 @@ int main(void) {
 	CHECK(kq >= 0);
 	CHECK_ERRNO(guarded_close_np(kq, &bad), EPERM);
 	CHECK(guarded_close_np(kq, &g) == 0);
+
+	/* a plain close of a guarded kqueue forgets the guard, and closing a descriptor leaves its neighbours alone */
+	kq = guarded_kqueue_np(&g, GUARD_DUP);
+	CHECK(kq >= 0);
+	close(kq);
+	plain = open(path, O_RDWR);
+	CHECK(plain == kq);
+	CHECK_ERRNO(guarded_close_np(plain, &g), EINVAL);
+	a = guarded_open_np(path, &g, GUARD_DUP, OPEN_FLAGS, 0600);
+	b = guarded_open_np(path, &g, GUARD_DUP, OPEN_FLAGS, 0600);
+	CHECK(a >= 0 && b >= 0);
+	close(a);
+	CHECK_ERRNO(guarded_close_np(b, &bad), EPERM);
+	CHECK(guarded_close_np(b, &g) == 0);
+	close(plain);
+
+	/* O_CLOEXEC is required, as in XNU */
+	CHECK_ERRNO(guarded_open_np(path, &g, GUARD_DUP, O_RDWR | O_CREAT, 0600), EINVAL);
+
+	/* a fork child has no descriptor that guarded_open_np or guarded_kqueue_np made, nor one guarded with GUARD_CLOSE */
+	int opened = guarded_open_np(path, &g, GUARD_DUP, OPEN_FLAGS, 0600);
+	int kqf = guarded_kqueue_np(&g, GUARD_DUP);
+	int closing = open(path, O_RDWR), staying = open(path, O_RDWR);
+	CHECK(opened >= 0 && kqf >= 0 && closing >= 0 && staying >= 0);
+	CHECK(change_fdguard_np(closing, NULL, 0, &g, GUARD_DUP | GUARD_CLOSE, &fl) == 0);
+	CHECK(change_fdguard_np(staying, NULL, 0, &g, GUARD_DUP, &fl) == 0);
+	pid_t child = fork();
+	CHECK(child >= 0);
+	if (child == 0)
+		_exit((!is_open(opened) && !is_open(kqf) && !is_open(closing) && is_open(staying)) ? 0 : 1);
+	int status = 0;
+	CHECK(waitpid(child, &status, 0) == child);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	CHECK(is_open(opened) && is_open(kqf) && is_open(closing) && is_open(staying));
+	CHECK(guarded_close_np(opened, &g) == 0 && guarded_close_np(kqf, &g) == 0);
+	CHECK(change_fdguard_np(closing, &g, GUARD_DUP | GUARD_CLOSE, NULL, 0, &fl) == 0);
+	CHECK(change_fdguard_np(staying, &g, GUARD_DUP, NULL, 0, &fl) == 0);
+	close(closing);
+	close(staying);
+
+	/* far more guarded descriptors than the 1024 slots of the internal guard table */
+	struct rlimit rl = { 4096, 4096 };
+	struct rlimit cur;
+	CHECK(getrlimit(RLIMIT_NOFILE, &cur) == 0);
+	if (cur.rlim_cur < rl.rlim_cur) {
+		rl.rlim_max = cur.rlim_max < rl.rlim_max ? cur.rlim_max : rl.rlim_max;
+		rl.rlim_cur = rl.rlim_max;
+		CHECK(setrlimit(RLIMIT_NOFILE, &rl) == 0);
+	}
+	static int many[MANY];
+	for (int i = 0; i < MANY; i++) {
+		many[i] = guarded_open_np(path, &g, GUARD_DUP, OPEN_FLAGS, 0600);
+		if (many[i] < 0) {
+			printf("FAIL guarded_open_np #%d failed with errno %d\n", i, errno);
+			return 1;
+		}
+	}
+	for (int i = 0; i < MANY; i++)
+		CHECK_ERRNO(guarded_close_np(many[i], &bad), EPERM);
+	for (int i = 0; i < MANY; i++)
+		CHECK(guarded_close_np(many[i], &g) == 0);
 
 	unlink(path);
 	puts("PASS: guarded descriptors keep their guard until they are closed");

@@ -21,7 +21,7 @@ long sys_guarded_kqueue_np(const uint64_t* guardid, unsigned guardflags)
 		return kq;
 
 	uint64_t guard = *(const volatile uint64_t*) guardid;
-	long recorded = guard ? guard_table_user_set(kq, guard, guardflags) : -EINVAL;
+	long recorded = guard ? guard_table_user_set(kq, guard, guardflags | DARLING_GUARD_CLOFORK) : -EINVAL;
 	if (recorded < 0) {
 		sys_close_nocancel(kq);
 		return recorded;

@@ -16,6 +16,11 @@ It prints `PASS: ...` or `FAIL line N: ...`. Before the change `guarded_close_np
 closed the descriptor and returned 0 (first check). The host tests `change-fdguard-np.rb` and
 `guarded-np-readonly-guard.rb` mock the guard table.
 
+The guards live in a table of their own (one slot per descriptor number up to 262144, XNU's default limit),
+so any number of guarded descriptors works and they cannot take a slot from the internal guards. Like
+XNU's, `guarded_open_np` requires `O_CLOEXEC`, and a fork child does not have the descriptors that
+`guarded_open_np` and `guarded_kqueue_np` made, nor those guarded with `GUARD_CLOSE` (XNU's O_CLOFORK).
+
 Not modelled: a plain `close`, `dup` or `write` on a descriptor whose guardflags forbid it raises a guard
 exception in XNU and kills the process; here it succeeds. `change_fdguard_np` still does not compare the
 old guard it is given with the recorded one.

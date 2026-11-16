@@ -20,6 +20,7 @@ program = <<~C
   }
   static int guard_table_user_set(int fd, uint64_t guard, unsigned int attrs) { (void)fd; (void)guard; (void)attrs; return 0; }
   static void guard_table_user_clear(int fd) { (void)fd; }
+  #define DARLING_GUARD_CLOFORK (1u << 31)
   #{defs}
   #{body}
   #define GF (GUARD_CLOSE | GUARD_DUP)

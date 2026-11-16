@@ -5,6 +5,7 @@
 #include <errno.h>
 
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+#include <darling/emulation/common/simple.h>
 
 #define MAX_GUARD_COUNT 1024
 
@@ -15,9 +16,6 @@ typedef struct guard_entry {
 	int fd;
 	guard_flags_t flags;
 	guard_entry_options_t options;
-	// the caller's guard (guarded_open_np and friends); user_attrs is zero when there is none
-	uint64_t user_guard;
-	unsigned int user_attrs;
 } guard_entry_t;
 
 extern void* memcpy(void* dest, const void* src, size_t n);
@@ -41,6 +39,19 @@ static guard_entry_t guard_table[MAX_GUARD_COUNT] = {
 		.flags = guard_flag_none,
 	},
 };
+
+// the guards of caller descriptors, indexed by descriptor number; zero attrs means no guard. 262144 is XNU's
+// default limit on descriptors per process (kern.maxfilesperproc).
+#define MAX_USER_GUARD_FD 262144
+
+typedef struct user_guard {
+	uint64_t guard;
+	unsigned int attrs;
+} user_guard_t;
+
+static user_guard_t user_guards[MAX_USER_GUARD_FD];
+// one past the highest descriptor that ever had a guard, so a fork does not scan the whole table
+static int user_guards_end;
 
 // TODO: this should be an RW lock
 static libsimple_lock_t guard_table_lock = LIBSIMPLE_LOCK_INITIALIZER;
@@ -129,8 +140,6 @@ int guard_table_add(int fd, guard_flags_t flags, guard_entry_options_t* options)
 		if (entry) {
 			entry->fd = fd;
 			entry->flags = flags;
-			entry->user_guard = 0;
-			entry->user_attrs = 0;
 			if (options) {
 				memcpy(&entry->options, options, sizeof(entry->options));
 			} else {
@@ -142,6 +151,12 @@ int guard_table_add(int fd, guard_flags_t flags, guard_entry_options_t* options)
 	}
 
 	libsimple_lock_unlock(&guard_table_lock);
+
+	if (result == -ENOMEM) {
+		// callers do not check: a descriptor that stays unprotected must not go unnoticed
+		__simple_kprintf("*** guard table full, descriptor %d left unguarded ***", fd);
+		__simple_abort();
+	}
 
 	return result;
 #endif
@@ -185,8 +200,6 @@ int guard_table_remove(int fd) {
 	if (entry) {
 		entry->fd = GUARD_ENTRY_DELETED_FD;
 		entry->flags = guard_flag_none;
-		entry->user_guard = 0;
-		entry->user_attrs = 0;
 	} else {
 		result = -ENOENT;
 	}
@@ -214,56 +227,52 @@ int guard_table_user_set(int fd, uint64_t guard, unsigned int attrs) {
 #ifdef VARIANT_DYLD
 	return 0;
 #else
-	int result = 0;
+	if (fd < 0 || fd >= MAX_USER_GUARD_FD) {
+		return -EMFILE;
+	}
 
 	libsimple_lock_lock(&guard_table_lock);
-
-	guard_entry_t* entry = guard_table_find_locked(fd);
-	if (!entry) {
-		entry = guard_table_find_available_locked(fd);
-		if (entry) {
-			entry->fd = fd;
-			entry->flags = guard_flag_none;
-			memset(&entry->options, 0, sizeof(entry->options));
-		}
+	user_guards[fd].guard = guard;
+	user_guards[fd].attrs = attrs;
+	if (fd >= user_guards_end) {
+		user_guards_end = fd + 1;
 	}
-	if (entry) {
-		entry->user_guard = guard;
-		entry->user_attrs = attrs;
-	} else {
-		result = -ENOMEM;
-	}
-
 	libsimple_lock_unlock(&guard_table_lock);
 
-	return result;
+	return 0;
 #endif
 }
 
 void guard_table_user_clear(int fd) {
 #ifndef VARIANT_DYLD
-	libsimple_lock_lock(&guard_table_lock);
-
-	guard_entry_t* entry = guard_table_find_locked(fd);
-	if (entry && entry->user_attrs != 0) {
-		entry->user_guard = 0;
-		entry->user_attrs = 0;
-		if (entry->flags == guard_flag_none) {
-			// a deleted slot lengthens every probe past it; the next slot being empty makes this one empty too
-			size_t i = (size_t)(entry - guard_table);
-			entry->fd = guard_table[(i + 1) % MAX_GUARD_COUNT].fd == GUARD_ENTRY_EMPTY_FD ? GUARD_ENTRY_EMPTY_FD : GUARD_ENTRY_DELETED_FD;
-			// and so do the deleted slots right before an empty one
-			if (entry->fd == GUARD_ENTRY_EMPTY_FD) {
-				for (size_t j = (i + MAX_GUARD_COUNT - 1) % MAX_GUARD_COUNT;
-					j != i && guard_table[j].fd == GUARD_ENTRY_DELETED_FD;
-					j = (j + MAX_GUARD_COUNT - 1) % MAX_GUARD_COUNT) {
-					guard_table[j].fd = GUARD_ENTRY_EMPTY_FD;
-				}
-			}
-		}
+	if (fd < 0 || fd >= MAX_USER_GUARD_FD) {
+		return;
 	}
 
+	libsimple_lock_lock(&guard_table_lock);
+	user_guards[fd].guard = 0;
+	user_guards[fd].attrs = 0;
 	libsimple_lock_unlock(&guard_table_lock);
+#endif
+}
+
+int guard_table_user_get(int fd, uint64_t* guard, unsigned int* attrs) {
+#ifdef VARIANT_DYLD
+	return -ENOENT;
+#else
+	int result = -ENOENT;
+
+	if (fd >= 0 && fd < MAX_USER_GUARD_FD) {
+		libsimple_lock_lock(&guard_table_lock);
+		if (user_guards[fd].attrs != 0) {
+			*guard = user_guards[fd].guard;
+			*attrs = user_guards[fd].attrs;
+			result = 0;
+		}
+		libsimple_lock_unlock(&guard_table_lock);
+	}
+
+	return result;
 #endif
 }
 
@@ -272,18 +281,13 @@ int guard_table_user_check(int fd, uint64_t guard) {
 	// no table in dyld: every guard matches
 	return 0;
 #else
-	int result = -ENOENT;
+	uint64_t recorded;
+	unsigned int attrs;
 
-	libsimple_lock_lock(&guard_table_lock);
-
-	guard_entry_t* entry = guard_table_find_locked(fd);
-	if (entry && entry->user_attrs != 0) {
-		result = (entry->user_guard == guard) ? 0 : -EPERM;
+	if (guard_table_user_get(fd, &recorded, &attrs) != 0) {
+		return -ENOENT;
 	}
-
-	libsimple_lock_unlock(&guard_table_lock);
-
-	return result;
+	return recorded == guard ? 0 : -EPERM;
 #endif
 }
 
@@ -304,8 +308,15 @@ void guard_table_postfork_child(void) {
 			}
 			entry->fd = GUARD_ENTRY_DELETED_FD;
 			entry->flags = guard_flag_none;
-			entry->user_guard = 0;
-			entry->user_attrs = 0;
+		}
+	}
+
+	// XNU's guarded_open_np adds O_CLOFORK: the child has none of those descriptors
+	for (int fd = 0; fd < user_guards_end; ++fd) {
+		if (user_guards[fd].attrs & DARLING_GUARD_CLOFORK) {
+			close_internal(fd);
+			user_guards[fd].guard = 0;
+			user_guards[fd].attrs = 0;
 		}
 	}
 #endif

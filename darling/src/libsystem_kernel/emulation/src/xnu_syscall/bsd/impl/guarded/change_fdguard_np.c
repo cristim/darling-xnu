@@ -71,5 +71,6 @@ long sys_change_fdguard_np(int fd, const uint64_t* guard, unsigned int guardflag
 		guard_table_user_clear(fd);
 		return 0;
 	}
-	return guard_table_user_set(fd, *nguard, nguardflags);
+	// GUARD_CLOSE descriptors are also closed in a fork child (UF_FORKCLOSE)
+	return guard_table_user_set(fd, *nguard, nguardflags | ((nguardflags & GUARD_CLOSE) ? DARLING_GUARD_CLOFORK : 0));
 }
