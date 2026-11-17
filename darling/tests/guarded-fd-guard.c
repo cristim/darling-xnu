@@ -4,6 +4,7 @@
 // bsd/kern/kern_guarded.c (fp_lookup_guarded); the prototypes are the PRIVATE ones of bsd/sys/guarded.h.
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/resource.h>
@@ -28,7 +29,7 @@ static int is_open(int fd) { return fcntl(fd, F_GETFD) != -1; }
 
 int main(void) {
 	const char *path = "/tmp/guarded-fd-guard.dat";
-	guardid_t g = 0x1122334455667788ULL, bad = 0x99, g2 = 0x5566;
+	guardid_t g = 0x1122334455667788ULL, bad = 0x99, g2 = 0x5566, zero = 0;
 	int fl = 0;
 
 	/* the descriptor keeps its guard; a different guard and no guard are refused and leave it open */
@@ -112,6 +113,9 @@ int main(void) {
 	CHECK_ERRNO(change_fdguard_np(a, &g, GUARD_DUP | GUARD_CLOSE, NULL, 0, &fl), EPERM);
 	CHECK_ERRNO(change_fdguard_np(a, &bad, GUARD_DUP, &g2, GUARD_DUP, &fl), EPERM);
 	CHECK_ERRNO(guarded_close_np(a, &bad), EPERM);
+	CHECK_ERRNO(change_fdguard_np(a, &bad, GUARD_DUP, &zero, GUARD_DUP, &fl), EINVAL);   /* the new guard is validated first */
+	CHECK_ERRNO(change_fdguard_np(a, &bad, GUARD_DUP, &g2, GUARD_CLOSE, &fl), EINVAL);
+	CHECK_ERRNO(change_fdguard_np(a, &zero, GUARD_DUP, NULL, 0, &fl), EPERM);   /* a zero old guard on a guarded fd */
 	CHECK(change_fdguard_np(a, &g, GUARD_DUP, NULL, 0, &fl) == 0);
 	close(a);
 
@@ -135,6 +139,48 @@ int main(void) {
 	CHECK(change_fdguard_np(staying, &g, GUARD_DUP, NULL, 0, &fl) == 0);
 	close(closing);
 	close(staying);
+
+	/* a guarded kqueue is closed by libkqueue in a fork child; closing it here too would close the descriptor
+	   that fork gave the child's darlingserver pipes, which take the lowest free numbers. The child makes Mach
+	   calls and a pipe right after the fork (they need those pipes); every second child execs. The kqueue sits
+	   above 0 to 3 free numbers, so one of the new pipes lands on it. */
+	for (int round = 0; round < 4; round++) {
+		int extra[4];
+		for (int i = 0; i <= round; i++) {
+			extra[i] = open(path, O_RDWR);
+			CHECK(extra[i] >= 0);
+		}
+		kqf = guarded_kqueue_np(&g, GUARD_DUP);
+		CHECK(kqf >= 0);
+		for (int i = 0; i <= round; i++)
+			close(extra[i]);
+		child = fork();
+		CHECK(child >= 0);
+		if (child == 0) {
+			int fds[2];
+			char c = 'x';
+			for (int i = 0; i < 100; i++) {
+				mach_port_t port;
+				if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS ||
+				    mach_port_destroy(mach_task_self(), port) != KERN_SUCCESS)
+					_exit(2);
+			}
+			if (pipe(fds) != 0 || write(fds[1], &c, 1) != 1 || read(fds[0], &c, 1) != 1)
+				_exit(3);
+			if (round & 1) {
+				execl("/bin/echo", "echo", NULL);
+				_exit(4);
+			}
+			_exit(0);
+		}
+		status = 0;
+		CHECK(waitpid(child, &status, 0) == child);
+		if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+			printf("FAIL round %d: the child of a guarded kqueue ended with status 0x%x\n", round, status);
+			return 1;
+		}
+		CHECK(guarded_close_np(kqf, &g) == 0);
+	}
 
 	/* far more guarded descriptors than the 1024 slots of the internal guard table */
 	struct rlimit rl = { 4096, 4096 };

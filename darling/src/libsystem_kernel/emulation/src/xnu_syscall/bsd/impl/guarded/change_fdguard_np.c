@@ -46,14 +46,12 @@ long sys_change_fdguard_np(int fd, const uint64_t* guard, unsigned int guardflag
 	if (guard == NULL && nguard == NULL)
 		return -EINVAL;
 
-	// the old guard must be the one the fd has, flags included (EPERM, kern_guarded.c); a zero one never is
+	// a zero old guard is EPERM on a guarded fd and EINVAL on an unguarded one (kern_guarded.c)
 	uint64_t recorded;
 	unsigned int attrs;
-	if (guard != NULL && guard_table_user_get(fd, &recorded, &attrs) == 0 &&
-		(*guard != recorded || guardflags != (attrs & GUARD_ALL)))
-		return -EPERM;
+	int guarded = guard != NULL && guard_table_user_get(fd, &recorded, &attrs) == 0;
 	if (guard != NULL && *guard == 0)
-		return -EINVAL;
+		return guarded ? -EPERM : -EINVAL;
 
 	if (nguard != NULL) {
 		if (*nguard == 0)
@@ -63,6 +61,10 @@ long sys_change_fdguard_np(int fd, const uint64_t* guard, unsigned int guardflag
 	} else if (nguardflags != 0) {
 		return -EINVAL;
 	}
+
+	// as in XNU the new guard is validated first, then the old guard must be the one the fd has, flags included
+	if (guarded && (*guard != recorded || guardflags != (attrs & GUARD_ALL)))
+		return -EPERM;
 
 	if (fdflagsp)
 		*fdflagsp = (old & FD_CLOEXEC) ? FD_CLOEXEC : 0;

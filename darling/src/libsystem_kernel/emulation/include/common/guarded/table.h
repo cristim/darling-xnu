@@ -46,6 +46,8 @@ int guard_table_check(int fd, guard_flags_t flags);
 // kept next to the guardflags of a user guard, outside DARLING_GUARDFLAG_ALL (guard_args.h): the descriptor is
 // closed in a fork child, as XNU closes its O_CLOFORK descriptors
 #define DARLING_GUARD_CLOFORK (1u << 31)
+// the descriptor is a guarded kqueue: libkqueue closes it in a fork child, so the table must not
+#define DARLING_GUARD_KQUEUE (1u << 30)
 
 // XNU-style guards on caller descriptors (guarded_open_np, guarded_kqueue_np, change_fdguard_np): the guard value
 // the caller chose and its guardflags, kept per descriptor number in a table of their own, so that they can never

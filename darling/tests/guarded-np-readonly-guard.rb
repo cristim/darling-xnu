@@ -28,6 +28,7 @@ program = <<~C
   static long sys_close(int fd) { (void)fd; return 0; }
   static long sys_close_nocancel(int fd) { (void)fd; return 0; }
   #define DARLING_GUARD_CLOFORK (1u << 31)
+  #define DARLING_GUARD_KQUEUE (1u << 30)
   static long sys_kqueue(void) { return 4; }
   // the guard table and the guard lookup are covered by their own tests; only the guard read is real here
   static int guard_table_user_set(int fd, uint64_t guard, unsigned int attrs) { (void)fd; (void)guard; (void)attrs; return 0; }
