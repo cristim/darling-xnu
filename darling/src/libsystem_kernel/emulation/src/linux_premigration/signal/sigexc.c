@@ -181,7 +181,8 @@ void sigexc_setup(void)
 		}
 		if (tracer != 0) {
 			kern_printf("sigexc: already traced -> SIGTRAP\n");
-			sys_kill(0, SIGTRAP, 0);
+			// Signal this process only; pid 0 would also hit its whole process group.
+			sys_kill(getpid(), SIGTRAP, 0);
 		}
 	}
 #else
@@ -617,7 +618,8 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 			if (bsd_signum == SIGTSTP || bsd_signum == SIGSTOP)
 			{
 				kern_printf("sigexc: emulating SIGTSTP/SIGSTOP\n");
-				LINUX_SYSCALL(__NR_kill, 0, LINUX_SIGSTOP);
+				// Stop this process only; pid 0 would also stop its whole process group.
+				LINUX_SYSCALL(__NR_kill, LINUX_SYSCALL(__NR_getpid), LINUX_SIGSTOP);
 			}
 			else
 			{
