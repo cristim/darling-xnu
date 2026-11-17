@@ -19,6 +19,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/common/tsd.h>
+#include <darling/emulation/other/restartable.h>
 #include <darling/emulation/xnu_syscall/machdep/impl/tls.h>
 
 #include <darlingserver/rpc.h>
@@ -36,6 +37,19 @@ extern int getpid(void);
 extern _libkernel_functions_t _libkernel_functions;
 
 void darling_sigexc_uninstall(void);
+// The interrupted PC of a thread inside a restartable range is replaced by the range's recovery
+// address (see restartable.c); no server call, so it is safe in the middle of any RPC.
+static void restartable_sync_handler(int signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
+{
+#if defined(__x86_64__)
+	ctxt->uc_mcontext.gregs.rip = darling_restartable_sync_interrupted(ctxt->uc_mcontext.gregs.rip);
+#elif defined(__i386__)
+	ctxt->uc_mcontext.gregs.eip = (int) darling_restartable_sync_interrupted((unsigned int) ctxt->uc_mcontext.gregs.eip);
+#elif defined(__aarch64__) || defined(__arm64__)
+	ctxt->uc_mcontext.gregs.pc = darling_restartable_sync_interrupted(ctxt->uc_mcontext.gregs.pc);
+#endif
+}
+
 void sigrt_handler(int signum, struct linux_siginfo* info, struct linux_ucontext* ctxt);
 
 #define SIGEXC_STACK_SIZE (48ULL * 1024ULL)
@@ -86,10 +100,20 @@ static void state_to_kernel(struct linux_ucontext* ctxt, void* tstate, void* fst
 #define kern_printf(...)
 #endif
 
+static void restartable_sync_handler(int signum, struct linux_siginfo* info, struct linux_ucontext* ctxt);
+
 void sigexc_setup1(void)
 {
+	struct linux_sigaction sa;
+
 	handle_rt_signal(SIGNAL_SIGEXC_SUSPEND);
 	handle_rt_signal(SIGNAL_S2C);
+
+	sa.sa_sigaction = (linux_sig_handler*)restartable_sync_handler;
+	sa.sa_mask = 0;
+	sa.sa_flags = LINUX_SA_RESTORER | LINUX_SA_SIGINFO | LINUX_SA_RESTART | LINUX_SA_ONSTACK;
+	sa.sa_restorer = sig_restorer;
+	LINUX_SYSCALL(__NR_rt_sigaction, SIGNAL_RESTARTABLE_SYNC, &sa, NULL, sizeof(sa.sa_mask));
 }
 
 void sigexc_setup2(void)
@@ -97,6 +121,7 @@ void sigexc_setup2(void)
 	linux_sigset_t set;
 	set = (1ull << (SIGNAL_SIGEXC_SUSPEND-1));
 	set |= (1ull << (SIGNAL_S2C-1));
+	set |= (1ull << (SIGNAL_RESTARTABLE_SYNC-1));
 
 	LINUX_SYSCALL(__NR_rt_sigprocmask, 1 /* LINUX_SIG_UNBLOCK */,
 		&set, NULL, sizeof(linux_sigset_t));
@@ -235,6 +260,9 @@ void sigrt_handler(int signum, struct linux_siginfo* info, struct linux_ucontext
 		__simple_printf("Unknown/unrecognized real-time signal: %d", signum);
 	}
 
+	if (ctxt)
+		restart_if_in_restartable_range(ctxt);
+
 	status = dserver_rpc_interrupt_exit();
 
 	if (status != 0) {
@@ -349,6 +377,28 @@ static bool emulate_darling_tsd_read(struct linux_ucontext* ctxt)
 }
 
 #endif
+
+// xnu forces the restartable-ranges PC check on every sigreturn, because the PC saved in a signal
+// frame is invisible to task_restartable_ranges_synchronize while the handler runs.
+void restart_if_in_restartable_range(struct linux_ucontext* ctxt)
+{
+#if defined(__x86_64__)
+	uint64_t recovery = darling_restartable_recovery_pc(ctxt->uc_mcontext.gregs.rip);
+
+	if (recovery)
+		ctxt->uc_mcontext.gregs.rip = recovery;
+#elif defined(__i386__)
+	uint64_t recovery = darling_restartable_recovery_pc((unsigned int) ctxt->uc_mcontext.gregs.eip);
+
+	if (recovery)
+		ctxt->uc_mcontext.gregs.eip = (int) recovery;
+#elif defined(__aarch64__) || defined(__arm64__)
+	uint64_t recovery = darling_restartable_recovery_pc(ctxt->uc_mcontext.gregs.pc);
+
+	if (recovery)
+		ctxt->uc_mcontext.gregs.pc = recovery;
+#endif
+}
 
 void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
 {
@@ -603,6 +653,9 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
 	kern_printf("sigexc: handler (%d) returning\n", linux_signum);
 
 out:
+	if (ctxt)
+		restart_if_in_restartable_range(ctxt);
+
 	status = dserver_rpc_interrupt_exit();
 
 	if (status != 0) {
