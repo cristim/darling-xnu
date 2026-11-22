@@ -27,6 +27,10 @@
 #	define F_OFD_SETLK 90
 #	define F_OFD_SETLKW 91
 #	define F_OFD_GETLK 92
+#	define F_OFD_SETLKWTIMEOUT 93
+#endif
+#ifndef F_SETLKWTIMEOUT
+#	define F_SETLKWTIMEOUT 10
 #endif
 // Linux's numbers (asm-generic/fcntl.h; the same on x86_64, arm64 and i386).
 #ifndef LINUX_F_OFD_GETLK
@@ -94,6 +98,75 @@ long sys_fcntl(int fd, int cmd, long arg)
 	CANCELATION_POINT();
 	return sys_fcntl_nocancel(fd, cmd, arg);
 }
+
+#ifdef __LP64__
+// struct flocktimeout of bsd/sys/fcntl.h: the lock request and a relative timeout (the 64-bit Darwin timespec).
+struct bsd_flocktimeout {
+	struct bsd_flock fl;
+	long tv_sec;
+	long tv_nsec;
+};
+
+// F_SETLKWTIMEOUT and F_OFD_SETLKWTIMEOUT are F_SETLKW and F_OFD_SETLKW that give up after a timeout and then fail with
+// ETIMEDOUT (bsd/kern/kern_lockf.c, lf_setlock: EWOULDBLOCK becomes ETIMEDOUT; xnu-7195.141.2). Linux has no timed lock (a real
+// blocking wait with a timeout would need a helper thread or a timer around F_(OFD_)SETLKW), so this is an approximation: the
+// non-blocking command is tried until it succeeds or the time is up, sleeping 1 ms and doubling up to 20 ms between tries. Its limits:
+// a release is noticed up to 20 ms late, and there is no queueing, so a waiter can lose to a newcomer (xnu serves waiters in order).
+// The deadline uses CLOCK_MONOTONIC. A timeout of {0, 0} has no deadline (xnu's msleep sets one only when tv_sec or tv_nsec is
+// non-zero, bsd/kern/kern_synch.c). DEVIATION: a timeout too large for a signed 64-bit nanosecond count also has no deadline here (xnu
+// wraps the unsigned product instead). DEVIATION: xnu does not validate the
+// timespec (it computes tv_sec * 1e9 + tv_nsec unsigned, so a negative value becomes a huge timeout); here a negative field or a
+// tv_nsec >= 1e9 is EINVAL, so garbage does not wait forever.
+// More limits: the sleep is interruptible and a signal ends the wait with EINTR, even for a handler installed with SA_RESTART (xnu
+// restarts the call then; a plain F_SETLKW here restarts too); a signal that arrives between the try and the sleep is handled but
+// does not end the wait; xnu's deadlock detection (EDEADLK) is not reproduced; a pthread_cancel during the wait is only acted on at
+// the next call.
+static long lock_with_timeout(int fd, int linux_cmd, struct bsd_flocktimeout* request)
+{
+	struct linux_flock lfl;
+	long start[2], now[2], sleep_for[2];
+
+	if (request->tv_sec < 0 || request->tv_nsec < 0 || request->tv_nsec >= 1000000000L)
+		return -EINVAL;
+	lfl.l_type = flock_type_bsd_to_linux(request->fl.l_type);
+	lfl.l_whence = request->fl.l_whence;
+	lfl.l_start = request->fl.l_start;
+	lfl.l_len = request->fl.l_len;
+	// Linux requires l_pid == 0 for an open file description lock; the field is not used for the others.
+	lfl.l_pid = 0;
+
+	long timeout_ns = (request->tv_sec == 0 && request->tv_nsec == 0) || request->tv_sec >= 9223372035L
+	                  ? 0x7fffffffffffffffL // no deadline
+	                  : request->tv_sec * 1000000000L + request->tv_nsec;
+	long delay_ns = 1000000;
+	LINUX_SYSCALL(__NR_clock_gettime, 1 /* CLOCK_MONOTONIC */, start);
+	for (;;) {
+#ifdef __NR_fcntl64
+		long ret = LINUX_SYSCALL(__NR_fcntl64, fd, linux_cmd, &lfl);
+#else
+		long ret = LINUX_SYSCALL(__NR_fcntl, fd, linux_cmd, &lfl);
+#endif
+		if (ret >= 0)
+			return 0;
+		if (ret != -11 /* EAGAIN */ && ret != -13 /* EACCES */)
+			return errno_linux_to_bsd(ret);
+
+		LINUX_SYSCALL(__NR_clock_gettime, 1, now);
+		long elapsed_ns = (now[0] - start[0]) * 1000000000L + (now[1] - start[1]);
+		if (elapsed_ns >= timeout_ns)
+			return -ETIMEDOUT;
+		long left_ns = timeout_ns - elapsed_ns;
+		long nap_ns = delay_ns < left_ns ? delay_ns : left_ns;
+		sleep_for[0] = nap_ns / 1000000000L;
+		sleep_for[1] = nap_ns % 1000000000L;
+		long slept = LINUX_SYSCALL(__NR_nanosleep, sleep_for, 0);
+		if (slept == -4 /* EINTR: a signal arrived */)
+			return errno_linux_to_bsd(slept);
+		if (delay_ns < 20000000L)
+			delay_ns *= 2;
+	}
+}
+#endif
 
 // The Linux F_GETFL of a descriptor: its flags, or a negative Linux errno (EBADF when it is not open). Used by the commands
 // that only need to know that the descriptor is valid, or how it was opened.
@@ -217,6 +290,14 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 			if (ret < 0)
 				return errno_linux_to_bsd(ret);
 			return 0;
+		case F_SETLKWTIMEOUT:
+		case F_OFD_SETLKWTIMEOUT:
+#ifdef __LP64__
+			return lock_with_timeout(fd, cmd == F_OFD_SETLKWTIMEOUT ? LINUX_F_OFD_SETLK : LINUX_F_SETLK,
+			    (struct bsd_flocktimeout*) arg);
+#else
+			return -EINVAL; // 32-bit Linux takes a struct flock64; not done here
+#endif
 		// Linux files have no per-file data protection, which is iOS's
 		// class D. iOS apps (Cydia's setnsfpn) query and set it.
 		case F_GETPROTECTIONCLASS:
