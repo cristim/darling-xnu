@@ -7,6 +7,7 @@
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/fcntl/fcntl.h>
+#include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
@@ -141,6 +142,26 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 			if (ret < 0)
 				return errno_linux_to_bsd(ret);
 			return 0;
+		// F_PUNCHHOLE deallocates a range of the file: xnu needs the file open for writing (EPERM otherwise) and hands the
+		// fpunchhole_t to the file system (bsd/kern/kern_descrip.c, xnu-7195.141.2; its fp_flags field is unused). Linux has
+		// the same operation as fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE), which leaves the file size alone.
+		// Only for 64-bit guests: the 32-bit fallocate passes the offsets in register pairs, not done here.
+		case F_PUNCHHOLE: {
+#ifdef __LP64__
+			fpunchhole_t* hole = (fpunchhole_t*) arg;
+			ret = linux_fd_flags(fd);
+			if (ret < 0)
+				return errno_linux_to_bsd(ret);
+			if ((ret & (LINUX_O_WRONLY | LINUX_O_RDWR)) == 0) // O_RDONLY: no write access
+				return -EPERM;
+			ret = LINUX_SYSCALL4(__NR_fallocate, fd, 0x03 /* PUNCH_HOLE | KEEP_SIZE */, hole->fp_offset, hole->fp_length);
+			if (ret < 0)
+				return errno_linux_to_bsd(ret);
+			return 0;
+#else
+			return -EINVAL;
+#endif
+		}
 		// Linux files have no per-file data protection, which is iOS's
 		// class D. iOS apps (Cydia's setnsfpn) query and set it.
 		case F_GETPROTECTIONCLASS:
