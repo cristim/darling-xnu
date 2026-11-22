@@ -22,6 +22,13 @@
 #ifndef MAXPATHLEN
 #	define MAXPATHLEN 1024
 #endif
+// bsd/sys/fcntl.h, xnu-7195.141.2; the SDK header this file is built against does not define them.
+#ifndef F_SETCONFINED
+#	define F_SETCONFINED 95
+#endif
+#ifndef F_GETCONFINED
+#	define F_GETCONFINED 96
+#endif
 
 int oflags_bsd_to_linux(int flags);
 int oflags_linux_to_bsd(int flags);
@@ -162,6 +169,26 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 			return -EINVAL;
 #endif
 		}
+		// F_SETCONFINED marks a close-on-fork, undup'ed descriptor as confined for good (it can never be passed to another
+		// process, and clearing the mark fails with EPERM); F_GETCONFINED reports the mark (bsd/kern/kern_descrip.c,
+		// xnu-7195.141.2). libsqlite3 sets it on the Notes database descriptors and logs "Failed to confine fd" when the
+		// call fails (seen in the log of a Notes run).
+		// Linux has no close-on-fork flag and nothing here passes descriptors between processes, so there is nothing to
+		// enforce: the mark is accepted, clearing it fails like xnu's, and GUESS: the mark is not recorded, so
+		// F_GETCONFINED always answers 0 and the EBADF/EAGAIN xnu gives for a descriptor that is not close-on-fork or is
+		// duplicated is not reproduced.
+		case F_SETCONFINED:
+			ret = linux_fd_flags(fd);
+			if (ret < 0)
+				return errno_linux_to_bsd(ret);
+			if (!(int) arg) // xnu tests the low 32 bits of the argument
+				return -EPERM;
+			return 0;
+		case F_GETCONFINED:
+			ret = linux_fd_flags(fd);
+			if (ret < 0)
+				return errno_linux_to_bsd(ret);
+			return 0;
 		// Linux files have no per-file data protection, which is iOS's
 		// class D. iOS apps (Cydia's setnsfpn) query and set it.
 		case F_GETPROTECTIONCLASS:
