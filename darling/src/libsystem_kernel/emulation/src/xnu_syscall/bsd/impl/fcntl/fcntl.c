@@ -71,6 +71,17 @@ long sys_fcntl(int fd, int cmd, long arg)
 	return sys_fcntl_nocancel(fd, cmd, arg);
 }
 
+// The Linux F_GETFL of a descriptor: its flags, or a negative Linux errno (EBADF when it is not open). Used by the commands
+// that only need to know that the descriptor is valid, or how it was opened.
+static long linux_fd_flags(int fd)
+{
+#ifdef __NR_fcntl64
+	return LINUX_SYSCALL(__NR_fcntl64, fd, LINUX_F_GETFL, 0);
+#else
+	return LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_GETFL, 0);
+#endif
+}
+
 long sys_fcntl_nocancel(int fd, int cmd, long arg)
 {
 	int ret, linux_cmd = cmd_bsd_to_linux(cmd);
@@ -113,6 +124,23 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 				ret = errno_linux_to_bsd(ret);
 			return 0;
 		};
+		// F_RDAHEAD and F_NOCACHE set or clear a per-file advisory flag and return 0 (bsd/kern/kern_descrip.c, xnu-7195.141.2).
+		// Linux keeps the page cache and read-ahead on for every file; posix_fadvise() has per-description hints, but none
+		// that matches these two flags closely enough to be worth mapping, so the call only checks that the descriptor
+		// is open. GUESS: a descriptor that is not a regular file is accepted too (xnu answers EBADF for a non-vnode).
+		case F_RDAHEAD:
+		case F_NOCACHE:
+			ret = linux_fd_flags(fd);
+			if (ret < 0)
+				return errno_linux_to_bsd(ret);
+			return 0;
+		// F_BARRIERFSYNC is fsync plus a barrier to the drive (xnu: a VNOP_IOCTL on the vnode). fsync is at least as
+		// strong as a barrier, which is the safe direction.
+		case F_BARRIERFSYNC:
+			ret = LINUX_SYSCALL1(__NR_fsync, fd);
+			if (ret < 0)
+				return errno_linux_to_bsd(ret);
+			return 0;
 		// Linux files have no per-file data protection, which is iOS's
 		// class D. iOS apps (Cydia's setnsfpn) query and set it.
 		case F_GETPROTECTIONCLASS:
