@@ -23,6 +23,18 @@
 #	define MAXPATHLEN 1024
 #endif
 // bsd/sys/fcntl.h, xnu-7195.141.2; the SDK header this file is built against does not define them.
+#ifndef F_OFD_SETLK
+#	define F_OFD_SETLK 90
+#	define F_OFD_SETLKW 91
+#	define F_OFD_GETLK 92
+#endif
+// Linux's numbers (asm-generic/fcntl.h; the same on x86_64, arm64 and i386).
+#ifndef LINUX_F_OFD_GETLK
+#	define LINUX_F_OFD_GETLK 36
+#	define LINUX_F_OFD_SETLK 37
+#	define LINUX_F_OFD_SETLKW 38
+#endif
+// bsd/sys/fcntl.h, xnu-7195.141.2 (same as above).
 #ifndef F_SETCONFINED
 #	define F_SETCONFINED 95
 #endif
@@ -68,6 +80,10 @@ static int cmd_bsd_to_linux(int bsd) {
 		case F_SETLK:  return LINUX_F_SETLK;
 		case F_SETLKW: return LINUX_F_SETLKW;
 		case F_GETLK:  return LINUX_F_GETLK;
+		// Linux (3.15 and later) has open file description locks with the same semantics under other numbers.
+		case F_OFD_SETLK:  return LINUX_F_OFD_SETLK;
+		case F_OFD_SETLKW: return LINUX_F_OFD_SETLKW;
+		case F_OFD_GETLK:  return LINUX_F_OFD_GETLK;
 		case F_DUPFD_CLOEXEC: return LINUX_F_DUPFD_CLOEXEC;
 		default:       return -1;
 	};
@@ -95,6 +111,12 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 	int ret, linux_cmd = cmd_bsd_to_linux(cmd);
 	long original_arg = arg;
 
+#ifndef __LP64__
+	// 32-bit Linux takes a struct flock64 for the open file description locks, not the struct flock built below.
+	if (cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW || cmd == F_OFD_GETLK)
+		return -EINVAL;
+#endif
+
 	switch (cmd)
 	{
 		case F_CHECK_LV:
@@ -116,7 +138,10 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 		}
 		case F_SETLK:
 		case F_SETLKW:
-		case F_GETLK: {
+		case F_GETLK:
+		case F_OFD_SETLK:
+		case F_OFD_SETLKW:
+		case F_OFD_GETLK: {
 			struct bsd_flock* bsd_struct = arg;
 			struct linux_flock* linux_struct = __builtin_alloca(sizeof(struct linux_flock));
 			linux_struct->l_type = flock_type_bsd_to_linux(bsd_struct->l_type);
@@ -124,6 +149,9 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 			linux_struct->l_start = bsd_struct->l_start;
 			linux_struct->l_len = bsd_struct->l_len;
 			linux_struct->l_pid = bsd_struct->l_pid;
+			// Linux requires l_pid == 0 for an open file description lock (it belongs to the description, not to a process).
+			if (cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW || cmd == F_OFD_GETLK)
+				linux_struct->l_pid = 0;
 			arg = linux_struct;
 		} break;
 		case F_FULLFSYNC: {
@@ -219,7 +247,10 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
 			break;
 		case F_SETLK:
 		case F_SETLKW:
-		case F_GETLK: {
+		case F_GETLK:
+		case F_OFD_SETLK:
+		case F_OFD_SETLKW:
+		case F_OFD_GETLK: {
 			struct bsd_flock* bsd_struct = original_arg;
 			struct linux_flock* linux_struct = arg;
 			bsd_struct->l_type = flock_type_linux_to_bsd(linux_struct->l_type);
