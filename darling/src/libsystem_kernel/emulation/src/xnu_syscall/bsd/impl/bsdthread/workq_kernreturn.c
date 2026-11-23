@@ -318,36 +318,44 @@ resume_thread: // we want the thread to resume, but it might be just to die
 #endif
 }
 
+// Counting semaphore on a futex word: the value is never negative, so nothing
+// has to be written back after the atomic update. Returns 1 when acquired, 0 when
+// the timeout (in seconds) expired or the futex call failed in an unexpected way
+// (reported once per call on stderr); -1 waits forever. An EINTR or a changed
+// value retries with the full timeout again.
 int sem_down(int* sem, int timeout)
 {
-	int result;
 	struct timespec ts = { timeout, 0 };
 
-try_again:
-	result = __sync_add_and_fetch(sem, -1);
-	if (result < 0)
+	for (;;)
 	{
-		*sem = -1;
-		result = __linux_futex(sem, FUTEX_WAIT, -1, (timeout != -1) ? &ts : NULL, 0, 0);
+		int value = __atomic_load_n(sem, __ATOMIC_ACQUIRE);
 
-		if (result == -1)
+		if (value > 0)
+		{
+			if (__atomic_compare_exchange_n(sem, &value, value - 1, false,
+					__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+				return 1;
+			continue;
+		}
+
+		// EAGAIN (value changed) and EINTR just retry; __linux_futex() would
+		// report them as -1, like a timeout, so ask for the errno itself.
+		int err = __linux_futex_reterr(sem, FUTEX_WAIT, value, (timeout != -1) ? &ts : NULL, NULL, 0);
+		if (err == -ETIMEDOUT)
 			return 0;
-
-		goto try_again;
+		if (err < 0 && err != -EAGAIN && err != -EINTR)
+		{
+			__simple_printf("workq: sem_down: unexpected futex error %d\n", err);
+			return 0;
+		}
 	}
-
-	return 1;
 }
 
 void sem_up(int* sem)
 {
-	int result;
-	result = __sync_add_and_fetch(sem, 1);
-	if (result == 0)
-	{
-		*sem = 1;
-		__linux_futex(sem, FUTEX_WAKE, 1, NULL, 0, 0);
-	}
+	__atomic_add_fetch(sem, 1, __ATOMIC_ACQ_REL);
+	__linux_futex(sem, FUTEX_WAKE, 1, NULL, 0, 0);
 }
 
 #define __PTHREAD_PRIORITY_CBIT_USER_INTERACTIVE 0x20
