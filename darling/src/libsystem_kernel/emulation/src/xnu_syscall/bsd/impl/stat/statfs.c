@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/statfs.h>
 
 #include <stddef.h>
+#include <sys/errno.h>
 #include <sys/fcntl.h>
 
 #include <darling/emulation/conversion/stat/common.h>
@@ -39,6 +40,13 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
 	struct vchroot_expand_args vc;
 	vc.flags = VCHROOT_FOLLOW;
 	vc.dfd = get_perthread_wd();
+
+	// QUIRK: a NULL path fails with EFAULT, as the kernel's does, instead of crashing in strcpy. Not documented.
+	// Evidence: inference (weakest tier), an application launched under Darling crashed here with a NULL
+	// dereference when libxar called statfs with a NULL path; that macOS answers EFAULT is the usual kernel
+	// behaviour for a bad pointer, not observed here. Test: tests/libsystem-statfs-null-path.c
+	if (path == NULL)
+		return -EFAULT;
 
 	strcpy(vc.path, path);
 	ret = vchroot_expand(&vc);
