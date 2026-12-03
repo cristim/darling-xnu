@@ -163,6 +163,7 @@ int     posix_spawnattr_setnosmt_np(const posix_spawnattr_t * __restrict attr) _
  * This attribute affects all threads and is inherited on fork and exec
  */
 int     posix_spawnattr_set_csm_np(const posix_spawnattr_t * __restrict attr, uint32_t flags) __API_AVAILABLE(macos(10.16));
+int     posix_spawnattr_set_use_sec_transition_shims_np(const posix_spawnattr_t * __restrict attr, uint32_t flags);
 /*
  * flags for CPU Security Mitigation attribute
  * POSIX_SPAWN_NP_CSM_ALL should be used in most cases,

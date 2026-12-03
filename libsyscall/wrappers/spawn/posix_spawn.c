@@ -2425,6 +2425,23 @@ posix_spawnattr_set_csm_np(const posix_spawnattr_t * __restrict attr, uint32_t f
 	return 0;
 }
 
+/*
+ * Asks for the security-transition shims for the spawned process. There is no kernel or darlingserver support for them, so the
+ * request is validated and then dropped: the child is spawned without the shims, as if the hardening were unavailable.
+ * QUIRK: returns 0 for a valid attribute although nothing is recorded (evidence tier: inference; failing the spawn setup would
+ * turn an optional hardening request into a launch failure). This layer sits below libc, so it cannot log the call.
+ * Test: darling/tests/posix-spawn-sec-transition-shims.c.
+ */
+int
+posix_spawnattr_set_use_sec_transition_shims_np(const posix_spawnattr_t * __restrict attr, uint32_t flags)
+{
+	if (attr == NULL || *attr == NULL) {
+		return EINVAL;
+	}
+	(void)flags;
+	return 0;
+}
+
 static struct _posix_spawn_posix_cred_info *
 _posix_spawnattr_get_posix_creds_info(_posix_spawnattr_t psattr)
 {
