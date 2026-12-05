@@ -91,7 +91,9 @@ static void init_vchroot_path(void);
 static bool icase_enabled = true;
 #endif
 
-static const int MAX_SYMLINK_DEPTH = 10;
+// <sys/param.h> MAXSYMLINKS: the number of symbolic links one path translation may follow, counted over the
+// whole path (not only nested links). stat(2), open(2) and friends return ELOOP beyond it.
+static const int MAX_SYMLINKS = 32;
 
 struct context
 {
@@ -101,7 +103,7 @@ struct context
 	char current_path[4096];
 	int current_path_len;
 
-	int symlink_depth;
+	int symlink_count;
 	bool unknown_component;
 	bool follow;
 };
@@ -185,7 +187,7 @@ int vchroot_expand(struct vchroot_expand_args* args)
 #endif
 
 	ctxt.unknown_component = false;
-	ctxt.symlink_depth = 0;
+	ctxt.symlink_count = 0;
 	ctxt.current_root = prefix_path;
 	ctxt.current_root_len = prefix_path_len;
 	ctxt.follow = !!(args->flags & VCHROOT_FOLLOW);
@@ -276,9 +278,6 @@ int vchroot_expand(struct vchroot_expand_args* args)
 
 static int vchroot_run(const char* input_path, struct context* ctxt)
 {
-	if (ctxt->symlink_depth > MAX_SYMLINK_DEPTH)
-		return -LINUX_ELOOP;
-
 	if (*input_path == '/')
 	{
 		strcpy(ctxt->current_path, ctxt->current_root);
@@ -467,7 +466,8 @@ done_getdents:
 							const bool orig_follow = ctxt->follow;
 
 							ctxt->follow = true;
-							ctxt->symlink_depth++;
+							if (++ctxt->symlink_count > MAX_SYMLINKS)
+								return -LINUX_ELOOP;
 
 							// resolve absolute symlinks within the prefix
 							//
@@ -481,7 +481,6 @@ done_getdents:
 
 							rv = vchroot_run(link, ctxt);
 
-							ctxt->symlink_depth--;
 							ctxt->follow = orig_follow;
 
 							if (rv != 0)
