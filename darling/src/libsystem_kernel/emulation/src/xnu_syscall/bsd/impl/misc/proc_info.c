@@ -29,6 +29,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/stat.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/readline.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/linux_premigration/vchroot_expand.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_proc.h>
@@ -1008,8 +1009,9 @@ static long _proc_pidinfo_pidrusage(int32_t pid, uint32_t flavor, void* buffer, 
 	if (ticks_per_sec <= 0)
 		ticks_per_sec = 100;
 
-	ri->ri_user_time = (utime * 1000000000ULL) / ticks_per_sec;
-	ri->ri_system_time = (stime * 1000000000ULL) / ticks_per_sec;
+	// in mach absolute time units, like on Apple silicon: callers convert with mach_timebase_info
+	ri->ri_user_time = darling_ns_to_mach((utime * 1000000000ULL) / ticks_per_sec);
+	ri->ri_system_time = darling_ns_to_mach((stime * 1000000000ULL) / ticks_per_sec);
 	ri->ri_pageins = majflt;
 	ri->ri_resident_size = rss * 4096;
 	ri->ri_phys_footprint = rss * 4096;

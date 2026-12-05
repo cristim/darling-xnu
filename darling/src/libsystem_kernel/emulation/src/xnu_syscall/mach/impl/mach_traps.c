@@ -16,6 +16,7 @@
 #include <darling/emulation/linux_premigration/ext/mremap.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/duct_errno.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 #include <darlingserver/rpc.h>
 
@@ -888,7 +889,7 @@ kern_return_t mk_timer_destroy_impl(mach_port_name_t name)
 
 kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
 {
-	int code = dserver_rpc_mk_timer_arm(name, expire_time);
+	int code = dserver_rpc_mk_timer_arm(name, darling_mach_to_ns(expire_time));
 
 	if (code < 0) {
 		__simple_printf("mk_timer_arm failed (internally): %d\n", code);
@@ -901,6 +902,9 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
 kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time)
 {
 	int code = dserver_rpc_mk_timer_cancel(name, result_time);
+
+	if (code >= 0 && result_time != NULL)
+		*result_time = darling_ns_to_mach(*result_time);
 
 	if (code < 0) {
 		__simple_printf("mk_timer_cancel failed (internally): %d\n", code);
