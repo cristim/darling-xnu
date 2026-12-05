@@ -22,7 +22,6 @@
 	0x00000008 | 0x00000200 | 0x00000400 | 0x00000800 | 0x00001000 | \
 	0x00008000 | 0x00010000 | 0x00020000 | 0x00040000 | \
 	0x00200000 | 0x02000000 | 0x08000000)
-#define COMMON_LEGACY_SUPPORTED (ATTR_CMN_FNDRINFO | ATTR_CMN_OBJTAG | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE)
 #define ATTR_VOL_CAPABILITIES 0x00020000
 #define ATTR_VOL_UUID 0x00040000
 #define ATTR_VOL_ATTRIBUTES 0x40000000
@@ -264,15 +263,17 @@ static int attribute_validate_request(struct xnu_attrlist* alist, unsigned long 
 	if (packInvalidAttributes && !returnSupportedAttributes)
 		return -EINVAL;
 
-	if (!returnSupportedAttributes && (alist->commonattr & COMMON_LEGACY_SUPPORTED) != alist->commonattr)
+	// Without RETURNED_ATTRS the caller gets every attribute of the supported sets, in the
+	// unified layout; anything outside them is not supported.
+	if ((alist->commonattr & COMMON_SUPPORTED) != alist->commonattr && !returnSupportedAttributes)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && (alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
+	if ((alist->volattr & VOLUME_SUPPORTED) != alist->volattr && !returnSupportedAttributes)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && (alist->dirattr & DIR_SUPPORTED) != alist->dirattr)
+	if ((alist->dirattr & DIR_SUPPORTED_ALL) != alist->dirattr && !returnSupportedAttributes)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && (alist->fileattr & FILE_SUPPORTED) != alist->fileattr)
+	if ((alist->fileattr & FILE_SUPPORTED_ALL) != alist->fileattr && !returnSupportedAttributes)
 		return -ENOTSUP;
-	if (!returnSupportedAttributes && (alist->forkattr & FORK_SUPPORTED) != alist->forkattr)
+	if ((alist->forkattr & EXTENDED_SUPPORTED) != alist->forkattr && !returnSupportedAttributes)
 		return -ENOTSUP;
 
 	return 0;
@@ -465,7 +466,7 @@ rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 	packedExtended = packInvalidAttributes ? alist->forkattr : (alist->forkattr & EXTENDED_SUPPORTED);
 	packedVolume = packInvalidAttributes ? alist->volattr : (alist->volattr & VOLUME_SUPPORTED);
 
-	if (packInvalidAttributes || returnSupportedAttributes) {
+	{
 		spaceNeeded += packed_width(packedCommon, common_attr_widths);
 		spaceNeeded += packed_width(packedDir, dir_attr_widths);
 		spaceNeeded += packed_width(packedFile, file_attr_widths);
@@ -482,23 +483,6 @@ rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 	}
 	spaceNeeded += packed_width(packedVolume, volume_attr_widths);
 
-	if (!packInvalidAttributes && !returnSupportedAttributes) {
-		if (alist->commonattr & ATTR_CMN_NAME) {
-			spaceNeeded += 8;
-			variableSize = (itemNameLength + 3) & ~((__SIZE_TYPE__)3);
-			spaceNeeded += variableSize;
-		}
-		if (alist->commonattr & ATTR_CMN_OBJTYPE) spaceNeeded += 4;
-		if (alist->commonattr & ATTR_CMN_OBJTAG)
-			spaceNeeded += sizeof(uint32_t); // fsobj_tag_t
-		if (alist->commonattr & ATTR_CMN_FNDRINFO)
-			spaceNeeded += 32;
-		if (packedDir & ATTR_DIR_ENTRYCOUNT)
-			spaceNeeded += sizeof(uint32_t);
-		if (packedFile & ATTR_FILE_RSRCLENGTH)
-			spaceNeeded += sizeof(int64_t);
-	}
-
 	if (!attributeBuffer || bufferSize < 4 ||
 		(bufferSize < spaceNeeded && !(options & FSOPT_REPORT_FULLSIZE)))
 		return -ERANGE;
@@ -506,20 +490,10 @@ rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 	ourBuffer = (char*) __builtin_alloca(spaceNeeded);
 	memset(ourBuffer, 0, spaceNeeded);
 	next = ourBuffer + 4;
-	if (!returnSupportedAttributes && (alist->commonattr & ATTR_CMN_NAME)) {
-		((int32_t*)next)[0] = (ourBuffer + fixedSize) - next;
-		((uint32_t*)next)[1] = itemNameLength;
-		memcpy(ourBuffer + fixedSize, itemName, itemNameLength - 1);
-		next += 8;
-	}
-	if (!returnSupportedAttributes && (alist->commonattr & ATTR_CMN_OBJTYPE)) {
-		*((uint32_t*)next) = alist->volattr ? 0 : linux_mode_to_vtype(fileStat.st_mode);
-		next += 4;
-	}
-
-	if (packInvalidAttributes || returnSupportedAttributes) {
+	{
 		char* variable = ourBuffer + fixedSize;
-		uint32_t* returned = (uint32_t*)next;
+		uint32_t returnedScratch[ATTR_BIT_MAP_COUNT];
+		uint32_t* returned = returnSupportedAttributes ? (uint32_t*)next : returnedScratch;
 		returned[0] = (alist->commonattr & availableCommon) | ATTR_CMN_RETURNED_ATTRS;
 #if !HAS_PATH
 		returned[0] &= ~ATTR_CMN_NAME;
@@ -528,7 +502,8 @@ rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 		returned[2] = packedDir & availableDir;
 		returned[3] = packedFile & FILE_SUPPORTED_ALL;
 		returned[4] = alist->forkattr & EXTENDED_SUPPORTED;
-		next += sizeof(uint32_t) * ATTR_BIT_MAP_COUNT;
+		if (returnSupportedAttributes)
+			next += sizeof(uint32_t) * ATTR_BIT_MAP_COUNT;
 		// ERROR is ordered immediately after RETURNED_ATTRS, not by bit value.
 		// Successful ordinary records may omit it; PACK_INVAL reserves it.
 		if (packedCommon & ATTR_CMN_ERROR) {
@@ -675,68 +650,8 @@ rv = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &fileStat,
 				pack_uint64(next, 0);
 			next += width->width;
 		}
-		goto attributes_packed;
 	}
 
-	if (returnSupportedAttributes) {
-		uint32_t* returned = (uint32_t*)next;
-		returned[0] = (alist->commonattr & COMMON_SUPPORTED) | ATTR_CMN_RETURNED_ATTRS;
-		returned[1] = alist->volattr & VOLUME_SUPPORTED;
-		returned[2] = alist->dirattr & DIR_SUPPORTED;
-		returned[3] = alist->fileattr & FILE_SUPPORTED;
-		returned[4] = alist->forkattr & FORK_SUPPORTED;
-		next += sizeof(uint32_t) * ATTR_BIT_MAP_COUNT;
-	}
-
-	if (alist->commonattr & ATTR_CMN_OBJTAG) {
-		// pretend we're always on HFS
-		*((uint32_t*)next) = VT_HFS;
-		next += 4;
-	}
-
-	if (alist->commonattr & ATTR_CMN_FNDRINFO)
-	{
-#if HAS_PATH
-		rv = (options & FSOPT_NOFOLLOW) ?
-			LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_FINDER_INFO, next, 32) :
-			LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_FINDER_INFO, next, 32);
-#else
-		rv = attribute_fd_finder_info(fd, alist->volattr != 0, next);
-#endif
-		if (rv < 0)
-			memset(next, 0, 32);
-		next += 32;
-	}
-	if (alist->volattr & ATTR_VOL_CAPABILITIES) {
-		uint32_t* capabilities = (uint32_t*)next;
-		capabilities[0] = capabilities[1] = capabilities[2] = capabilities[3] = 0;
-		capabilities[4] = capabilities[5] = capabilities[6] = capabilities[7] = 0;
-		next += sizeof(uint32_t) * 8;
-	}
-	if (alist->volattr & ATTR_VOL_ATTRIBUTES) {
-		attribute_pack_support((uint32_t*)next);
-		next += sizeof(uint32_t) * ATTR_BIT_MAP_COUNT * 2;
-	}
-	if (packedDir & ATTR_DIR_ENTRYCOUNT) {
-		memcpy(next, &directoryCount, sizeof(directoryCount));
-		next += sizeof(directoryCount);
-	}
-
-	if (packedFile & ATTR_FILE_RSRCLENGTH)
-	{
-#if HAS_PATH
-		rv = (options & FSOPT_NOFOLLOW) ?
-			LINUX_SYSCALL(__NR_lgetxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0) :
-			LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
-#else
-		rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
-#endif
-		int64_t length = rv < 0 ? 0 : rv;
-		memcpy(next, &length, sizeof(length));
-		next += sizeof(int64_t);
-	}
-
-attributes_packed:
 
 	*((uint32_t*)ourBuffer) = (options & FSOPT_REPORT_FULLSIZE) ?
 		spaceNeeded : min(bufferSize, spaceNeeded);
