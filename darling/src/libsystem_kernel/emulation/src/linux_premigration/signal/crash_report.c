@@ -321,7 +321,7 @@ void crash_report_enable(const char* envp[])
 	bool wanted = crash_fpwalk_on;	// the call chain is part of the report
 	for (int i = 0; !wanted && envp && envp[i]; i++)
 		wanted = crash_report_str_eq(envp[i], "DARLING_CRASH_REPORT=1");
-	if (!wanted)
+	if (!wanted && !abort_trace_on)
 		return;
 
 	task_dyld_info_data_t di;

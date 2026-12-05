@@ -15,6 +15,7 @@
 // process's own locks held.
 
 bool crash_fpwalk_on = false;
+bool abort_trace_on = false;
 
 #define MAX_CHAIN 64
 #define MAX_SEGMENTS 16
@@ -31,6 +32,8 @@ void crash_trace_enable(const char* envp[])
 	for (int i = 0; envp && envp[i]; i++) {
 		if (crash_report_str_eq(envp[i], "DARLING_CRASH_FPWALK=1"))
 			crash_fpwalk_on = true;
+		else if (crash_report_str_eq(envp[i], "DARLING_ABORT_TRACE=1"))
+			abort_trace_on = true;
 	}
 }
 
@@ -343,5 +346,27 @@ void crash_trace_print_frames(const struct linux_ucontext* ctxt)
 	walk_chain(fp, sp, next);
 #else
 	__simple_fprintf(2, "frames: not supported on this architecture\n");
+#endif
+}
+
+__attribute__((visibility("default"), noinline))
+void darling_abort_trace(const char* what, const char* detail)
+{
+	if (!abort_trace_on)
+		return;
+#if defined(__aarch64__)
+	__simple_fprintf(2, "=== darling abort trace ===\n");
+	__simple_fprintf(2, "process: pid %d tid %d\n", (int)LINUX_SYSCALL(__NR_getpid), (int)LINUX_SYSCALL(__NR_gettid));
+	// separate writes: a long message must not push the newline out of the 512-byte buffer of __simple_fprintf
+	__simple_fprintf(2, "what: %s", what ? what : "(null)");
+	if (detail)
+		__simple_fprintf(2, ": %s", detail);
+	__simple_fprintf(2, "\n");
+	// the frame record of this function holds its caller's frame pointer and the address it returns to
+	unsigned long long fp = (unsigned long long)__builtin_frame_address(0);
+	walk_chain(fp, fp, 0);
+	__simple_fprintf(2, "=== end darling abort trace ===\n");
+#else
+	__simple_fprintf(2, "darling abort trace: %s: not supported on this architecture\n", what ? what : "(null)");
 #endif
 }
