@@ -30,7 +30,6 @@ static volatile int g_state = 0;
 static unsigned long long g_all_image_infos = 0;
 
 #define PATH_MAX_SHOWN 300
-#define VA_MASK 0x0000ffffffffffffULL
 #define NULL_RELATIVE_LIMIT 0x10000ULL
 #define REPORT_WAIT_MS 2000
 
@@ -40,7 +39,7 @@ struct region {
 	char file[PATH_MAX_SHOWN];
 };
 
-static bool str_eq(const char* a, const char* b)
+bool crash_report_str_eq(const char* a, const char* b)
 {
 	while (*a && *a == *b) {
 		a++;
@@ -295,10 +294,27 @@ static void describe_fault(int bsd_signum, const struct linux_siginfo* info, cha
 	}
 }
 
+int crash_report_region_of(unsigned long long addr, unsigned long long* lo, unsigned long long* hi, bool* readable)
+{
+	struct region r;
+	int found = find_region(addr, &r);
+	if (found == 1) {
+		*lo = r.lo;
+		*hi = r.hi;
+		*readable = r.perms[0] == 'r';
+	}
+	return found;
+}
+
+unsigned long long crash_report_image_infos(void)
+{
+	return g_all_image_infos;
+}
+
 void crash_report_enable(const char* envp[])
 {
 	for (int i = 0; envp && envp[i]; i++) {
-		if (str_eq(envp[i], "DARLING_CRASH_REPORT=1")) {
+		if (crash_report_str_eq(envp[i], "DARLING_CRASH_REPORT=1")) {
 			task_dyld_info_data_t di;
 			mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
 			if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&di, &count) == KERN_SUCCESS)
