@@ -1,6 +1,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/stat/statfs.h>
 
 #include <stddef.h>
+#include <sys/errno.h>
 #include <sys/fcntl.h>
 
 #include <darling/emulation/conversion/stat/common.h>
@@ -35,6 +36,10 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
 {
 	int ret;
 	struct linux_statfs64 lbuf;
+
+	// statfs(NULL) is EFAULT on Darwin; strcpy from NULL would kill the caller
+	if (!path)
+		return -EFAULT;
 
 	struct vchroot_expand_args vc;
 	vc.flags = VCHROOT_FOLLOW;
