@@ -329,7 +329,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
 	rv = vchroot_expand(&vc);
 	
 	if (rv < 0)
-		return rv;
+		return errno_linux_to_bsd(rv);
 
 #ifdef __NR_newfstatat
 	rv = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &fileStat,
@@ -727,7 +727,7 @@ long FUNC_NAME(int fd,
 	strcpy(input.path, path);
 	result = vchroot_expand(&input);
 	if (result < 0)
-		return result;
+		return errno_linux_to_bsd(result);
 	object = LINUX_SYSCALL(__NR_openat, input.dfd, input.path,
 		010000000 | LINUX_O_CLOEXEC | ((options & FSOPT_NOFOLLOW) ? LINUX_O_NOFOLLOW : 0), 0);
 	if (object < 0)
