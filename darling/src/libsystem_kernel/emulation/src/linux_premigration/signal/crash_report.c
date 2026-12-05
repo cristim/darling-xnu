@@ -1,4 +1,5 @@
 #include <darling/emulation/linux_premigration/signal/crash_report.h>
+#include <darling/emulation/linux_premigration/signal/crash_trace.h>
 
 #include <stddef.h>
 #include <mach/mach.h>
@@ -12,12 +13,13 @@
 // Crash report for guest processes. It runs in the fatal-signal path of sigexc_handler and prints, to fd 2:
 // the signal, why it was raised, what kind of address faulted, and the image that holds pc and lr.
 //
-// Clean-room limits, deliberate and checked by tests/crash-report: the report names images and nothing
-// else about them (no address, offset or symbol), never reads the instruction at pc, and walks no stack.
-// An address is matched to an image only through the memory map (/proc/self/maps) and the public
-// dyld_all_image_infos table (<mach-o/dyld_images.h>): the map bounds the mapping that holds the address,
-// and the image is the one whose header address is the greatest at or below it inside that mapping. Nothing
-// inside an image is read.
+// Clean-room limits, deliberate and checked by tests/crash-report: by default the report names images and nothing
+// else about them (no address, offset or symbol), never reads the instruction at pc, and walks no stack. An address
+// is matched to an image only through the memory map (/proc/self/maps) and the public dyld_all_image_infos table
+// (<mach-o/dyld_images.h>): the map bounds the mapping that holds the address, and the image is the one whose
+// header address is the greatest at or below it inside that mapping. Nothing inside an image is read.
+// DARLING_CRASH_FPWALK=1 adds the call chain of the faulting thread (crash_trace.h) for people debugging a program
+// under Darling; it is off by default and tested by tests/crash-report-fpwalk.
 
 extern int getpid(void);
 
@@ -32,6 +34,7 @@ static unsigned long long g_all_image_infos = 0;
 #define PATH_MAX_SHOWN 300
 #define NULL_RELATIVE_LIMIT 0x10000ULL
 #define REPORT_WAIT_MS 2000
+#define REPORT_WAIT_FPWALK_MS 15000
 
 struct region {
 	unsigned long long lo, hi;
@@ -313,16 +316,19 @@ unsigned long long crash_report_image_infos(void)
 
 void crash_report_enable(const char* envp[])
 {
-	for (int i = 0; envp && envp[i]; i++) {
-		if (crash_report_str_eq(envp[i], "DARLING_CRASH_REPORT=1")) {
-			task_dyld_info_data_t di;
-			mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
-			if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&di, &count) == KERN_SUCCESS)
-				g_all_image_infos = di.all_image_info_addr;
-			crash_report_on = true;
-			return;
-		}
-	}
+	crash_trace_enable(envp);
+
+	bool wanted = crash_fpwalk_on;	// the call chain is part of the report
+	for (int i = 0; !wanted && envp && envp[i]; i++)
+		wanted = crash_report_str_eq(envp[i], "DARLING_CRASH_REPORT=1");
+	if (!wanted)
+		return;
+
+	task_dyld_info_data_t di;
+	mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
+	if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&di, &count) == KERN_SUCCESS)
+		g_all_image_infos = di.all_image_info_addr;
+	crash_report_on = wanted;
 }
 
 static long long monotonic_ms(void)
@@ -347,7 +353,8 @@ void crash_report_print(int bsd_signum, const struct linux_siginfo* info, const 
 	// goes on to kill the process, which would cut the winner's lines short. The wait is bounded by time, not by
 	// a spin count, so a slow reader of /proc cannot be outrun.
 	if (!__sync_bool_compare_and_swap(&g_state, 0, 1)) {
-		long long deadline = monotonic_ms() + REPORT_WAIT_MS;
+		// a call chain takes longer than the lines of the report: the loser of the race must not cut it short
+		long long deadline = monotonic_ms() + (crash_fpwalk_on ? REPORT_WAIT_FPWALK_MS : REPORT_WAIT_MS);
 		while (g_state != 2 && monotonic_ms() < deadline)
 			LINUX_SYSCALL(__NR_sched_yield);
 		return;
@@ -377,6 +384,8 @@ void crash_report_print(int bsd_signum, const struct linux_siginfo* info, const 
 #else
 	__simple_fprintf(2, "pc: not supported on this architecture\n");
 #endif
+	if (crash_fpwalk_on)
+		crash_trace_print_frames(ctxt);
 	__simple_fprintf(2, "=== end darling crash report ===\n");
 	__sync_synchronize();
 	g_state = 2;
