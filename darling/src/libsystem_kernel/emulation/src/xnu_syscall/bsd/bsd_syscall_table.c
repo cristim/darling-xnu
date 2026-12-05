@@ -229,6 +229,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/setattrlist.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/setattrlistat.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/xattr/setxattr.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/misc/os_fault_with_payload.h>
 
 void* __bsd_syscall_table[600] = {
 	[0] = sys_syscall,
@@ -513,6 +514,7 @@ void* __bsd_syscall_table[600] = {
 	[521] = sys_abort_with_payload,
 	[524] = sys_setattrlistat,
 	[527] = sys_ntp_adjtime,
+	[529] = sys_os_fault_with_payload,
 	[539] = sys_fsgetpath,
 	[540] = sys_preadv,
 	[541] = sys_pwritev,

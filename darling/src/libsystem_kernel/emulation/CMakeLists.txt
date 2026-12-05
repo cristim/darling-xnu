@@ -126,6 +126,7 @@ set(linux_premigration_sources
 )
 
 set(xnu_syscall_bsd_sources
+	src/xnu_syscall/bsd/impl/misc/os_fault_with_payload.c
 	src/xnu_syscall/bsd/bsd_syscall_table.c
 	src/xnu_syscall/bsd/bsd_syscall.S
 
