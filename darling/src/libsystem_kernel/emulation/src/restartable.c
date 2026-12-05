@@ -105,26 +105,19 @@ task_restartable_ranges_register(task_t task, darling_restartable_range_t *range
 	if (count > RESTARTABLE_RANGE_MAX)
 		return KERN_RESOURCE_SHORTAGE;
 
-	if (gRegistered) {
-		__simple_printf("restartable ranges: already registered, rejecting second registration\n");
+	if (gRegistered)
 		return KERN_NOT_SUPPORTED;
-	}
 
 	kr = callingTaskThreadCount(&threadCount);
-	if (kr != KERN_SUCCESS) {
-		__simple_printf("restartable ranges: cannot count threads: %d\n", kr);
+	if (kr != KERN_SUCCESS)
 		return KERN_FAILURE;
-	}
-	if (threadCount != 1) {
-		__simple_printf("restartable ranges: registration with %u threads is not supported\n", threadCount);
+	if (threadCount != 1)
 		return KERN_NOT_SUPPORTED;
-	}
 
 	for (mach_msg_type_number_t i = 0; i < count; i++)
 		gRanges[i] = ranges[i];
 	gRangeCount = count;
 	gRegistered = 1;
-	__simple_printf("restartable ranges: registered %u ranges\n", gRangeCount);
 	return KERN_SUCCESS;
 }
 
