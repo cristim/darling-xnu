@@ -120,6 +120,7 @@ set(linux_premigration_sources
 	src/linux_premigration/signal/sig_restorer.S
 	src/linux_premigration/signal/sigexc.c
 	src/linux_premigration/signal/crash_report.c
+	src/linux_premigration/signal/crash_trace.c
 	src/linux_premigration/elfcalls_wrapper.c
 	src/linux_premigration/linux-syscall.S
 	src/linux_premigration/vchroot_userspace.c
