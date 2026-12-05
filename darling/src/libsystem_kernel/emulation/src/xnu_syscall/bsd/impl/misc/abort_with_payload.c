@@ -8,6 +8,7 @@
 #include <darling/emulation/conversion/signal/sigaction.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/linux_premigration/signal/crash_trace.h>
 
 // Directs a signal at the calling thread only. kill(0, ...) would signal the whole
 // process group, and the group of a program started from a shell includes the
@@ -23,6 +24,12 @@ long sys_abort_with_payload(unsigned int reason_namespace, unsigned long long re
 {
 	__simple_printf("abort_with_payload: reason: %s; code: %llu\n",
 	                reason_string ? reason_string : "(null)", reason_code);
+	if (abort_trace_on) {
+		char detail[256];
+		__simple_snprintf(detail, sizeof(detail), "namespace %u code %llu flags 0x%llx reason: %s", reason_namespace,
+		                  reason_code, reason_flags, reason_string ? reason_string : "(null)");
+		darling_abort_trace("abort_with_payload", detail);
+	}
 
 	const linux_sigset_t abrt_bit = 1ull << (LINUX_SIGABRT - 1);
 	linux_sigset_t blocked = 0;
@@ -68,6 +75,12 @@ long sys_terminate_with_payload(int pid, unsigned int reason_namespace, unsigned
 
 	__simple_printf("terminate_with_payload: pid=%d reason: %s; code: %llu\n",
 	                pid, reason_string ? reason_string : "(null)", reason_code);
+	if (abort_trace_on) {
+		char detail[256];
+		__simple_snprintf(detail, sizeof(detail), "pid %d namespace %u code %llu flags 0x%llx reason: %s", pid,
+		                  reason_namespace, reason_code, reason_flags, reason_string ? reason_string : "(null)");
+		darling_abort_trace("terminate_with_payload", detail);
+	}
 	// sys_kill already translates Linux failures to negative Darwin errno.
 	return sys_kill(pid, SIGKILL, 1);
 }
