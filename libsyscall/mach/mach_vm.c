@@ -173,8 +173,9 @@ mach_vm_map(
 {
 	kern_return_t rv = MACH_SEND_INVALID_DEST;
 
-	if (object == MEMORY_OBJECT_NULL && max_protection == VM_PROT_ALL &&
-	    inheritance == VM_INHERIT_DEFAULT) {
+	// Darling (NOT FOR UPSTREAM): darlingserver's mach_vm_map is a stub in this lineage, so every anonymous
+	// request takes the trap whatever the maximum protection and inheritance (Linux has no maximum).
+	if (object == MEMORY_OBJECT_NULL) {
 		rv = _kernelrpc_mach_vm_map_trap(target, address, size, mask, flags,
 		    cur_protection);
 	}
