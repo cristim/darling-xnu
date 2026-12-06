@@ -15,11 +15,13 @@
 // process's own locks held.
 
 bool crash_fpwalk_on = false;
+bool crash_info_on = false;
 bool abort_trace_on = false;
 
 #define MAX_CHAIN 64
 #define MAX_SEGMENTS 16
 #define MAX_IMAGES 16384
+#define MAX_SECTIONS 64
 #define MAX_SYMBOLS 4000000ULL
 #define MAX_LOAD_COMMANDS 1024
 #define MAX_LOAD_COMMAND_BYTES (1 << 20)
@@ -32,6 +34,8 @@ void crash_trace_enable(const char* envp[])
 	for (int i = 0; envp && envp[i]; i++) {
 		if (crash_report_str_eq(envp[i], "DARLING_CRASH_FPWALK=1"))
 			crash_fpwalk_on = true;
+		else if (crash_report_str_eq(envp[i], "DARLING_CRASH_INFO=1"))
+			crash_info_on = true;
 		else if (crash_report_str_eq(envp[i], "DARLING_ABORT_TRACE=1"))
 			abort_trace_on = true;
 	}
@@ -72,11 +76,12 @@ struct image {
 	bool has_symtab;
 	unsigned long long linkedit_vmaddr, linkedit_fileoff;
 	struct symtab_command symtab;
+	// unslid address and size of the first `__crash_info` section and of the `__TEXT,__cstring` section (0 if absent)
+	unsigned long long info_addr, info_size, cstr_addr, cstr_size;
 };
 
-// The address of the greatest image header at or below addr, and the address of that image's path, from the
-// public dyld_all_image_infos table.
-static bool image_header_below(unsigned long long addr, unsigned long long* header, unsigned long long* path)
+// The array of dyld_image_info entries and their number, from the public dyld_all_image_infos table.
+static bool image_table(unsigned long long* array, unsigned long long* count)
 {
 	unsigned long long all_image_infos = crash_report_image_infos();
 	if (all_image_infos == 0)
@@ -86,9 +91,16 @@ static bool image_header_below(unsigned long long addr, unsigned long long* head
 	if (!safe_read(all_image_infos, raw, offsetof(struct dyld_all_image_infos, infoArray) + sizeof(void*)))
 		return false;
 	const struct dyld_all_image_infos* infos = (const struct dyld_all_image_infos*)raw;
-	unsigned long long count = infos->infoArrayCount;
-	unsigned long long array = (unsigned long long)infos->infoArray;
-	if (array == 0 || count == 0 || count > MAX_IMAGES)
+	*count = infos->infoArrayCount;
+	*array = (unsigned long long)infos->infoArray;
+	return *array != 0 && *count != 0 && *count <= MAX_IMAGES;
+}
+
+// The address of the greatest image header at or below addr, and the address of that image's path.
+static bool image_header_below(unsigned long long addr, unsigned long long* header, unsigned long long* path)
+{
+	unsigned long long array, count;
+	if (!image_table(&array, &count))
 		return false;
 
 	struct dyld_image_info chunk[32];
@@ -114,14 +126,19 @@ static bool image_header_below(unsigned long long addr, unsigned long long* head
 	return true;
 }
 
-static void read_text(unsigned long long addr, char* out, int max)
+// Copies the bytes at addr into out (at most max - 1 of them, at most `room` from addr) up to a NUL and returns their number;
+// *terminated tells whether the NUL was reached. A read that fails inside a mapping ends the text there.
+static int read_run(unsigned long long addr, unsigned long long room, char* out, int max, bool* terminated)
 {
 	int len = 0;
+	*terminated = false;
 	out[0] = '\0';
-	while (len < max - 1) {
+	while (len < max - 1 && (unsigned long long)len < room) {
 		// 16 bytes at a time, then byte by byte near the end of a mapping
 		char piece[16];
 		int want = max - 1 - len < 16 ? max - 1 - len : 16;
+		if ((unsigned long long)want > room - (unsigned long long)len)
+			want = (int)(room - (unsigned long long)len);
 		int got = want;
 		while (got > 0 && !safe_read(addr + (unsigned long long)len, piece, (unsigned long)got))
 			got = got > 1 ? 1 : 0;
@@ -130,12 +147,20 @@ static void read_text(unsigned long long addr, char* out, int max)
 		for (int i = 0; i < got; i++) {
 			if (piece[i] == '\0') {
 				out[len] = '\0';
-				return;
+				*terminated = true;
+				return len;
 			}
 			out[len++] = piece[i];
 		}
 	}
 	out[len] = '\0';
+	return len;
+}
+
+static void read_text(unsigned long long addr, char* out, int max)
+{
+	bool terminated;
+	read_run(addr, ~0ULL, out, max, &terminated);
 }
 
 // Reads the Mach-O header and load commands of the image whose header is at header_addr.
@@ -151,6 +176,7 @@ static bool load_image(unsigned long long header_addr, unsigned long long path_a
 	im->segment_count = 0;
 	im->has_text = im->has_linkedit = im->has_symtab = false;
 	im->slide = 0;
+	im->info_addr = im->info_size = im->cstr_addr = im->cstr_size = 0;
 	read_text(path_addr, im->path, sizeof(im->path));
 
 	unsigned long long text_vmaddr = 0;
@@ -174,6 +200,26 @@ static bool load_image(unsigned long long header_addr, unsigned long long path_a
 				im->linkedit_vmaddr = seg.vmaddr;
 				im->linkedit_fileoff = seg.fileoff;
 				im->has_linkedit = true;
+			}
+			unsigned int nsects = seg.nsects;
+			if (nsects > MAX_SECTIONS || lc.cmdsize < sizeof(seg) + nsects * sizeof(struct section_64))
+				nsects = 0;
+			for (unsigned int k = 0; k < nsects; k++) {
+				struct section_64 sect;
+				if (!safe_read(at + sizeof(seg) + k * sizeof(sect), &sect, sizeof(sect)))
+					break;	// the sections are only a lead for the messages; a table that cannot be read must not stop the symbolizer
+				if (im->info_size == 0 && crash_report_str_eq(sect.sectname, "__crash_info")) {
+					im->info_addr = sect.addr;
+					im->info_size = sect.size;
+				}
+				// a literal-strings section of the __TEXT segment that holds no instructions and lies inside that segment
+				if (im->cstr_size == 0 && crash_report_str_eq(seg.segname, "__TEXT") && crash_report_str_eq(sect.sectname, "__cstring")
+				    && (sect.flags & SECTION_TYPE) == S_CSTRING_LITERALS
+				    && !(sect.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS))
+				    && sect.addr >= seg.vmaddr && sect.size <= seg.vmsize && sect.addr - seg.vmaddr <= seg.vmsize - sect.size) {
+					im->cstr_addr = sect.addr;
+					im->cstr_size = sect.size;
+				}
 			}
 			// the zero page spans the low 4 GiB of the unslid address space and holds no code
 			if (!crash_report_str_eq(seg.segname, "__PAGEZERO") && seg.vmsize != 0 && im->segment_count < MAX_SEGMENTS) {
@@ -327,7 +373,111 @@ static void walk_chain(unsigned long long fp, unsigned long long sp, int next_in
 	__simple_fprintf(2, "frames end: %s\n", reason);
 }
 
+
+#define MAX_INFO_WORDS 16
+#define INFO_TEXT_MAX 240
+#define INFO_TEXT_MIN 4
+
+// The text at addr if it is a NUL-terminated string of INFO_TEXT_MIN to INFO_TEXT_MAX printable characters (ASCII 0x20 to
+// 0x7e, tab and newline) that ends within the `room` bytes from addr, else false. A string without a NUL in range, or with
+// any other byte, prints nothing. Only ASCII is accepted; other messages are dropped.
+static bool read_message(unsigned long long addr, unsigned long long room, char* out)
+{
+	bool terminated;
+	int len = read_run(addr, room, out, INFO_TEXT_MAX + 2, &terminated);
+	if (!terminated || len < INFO_TEXT_MIN)
+		return false;
+	for (int i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)out[i];
+		if (!((c >= 0x20 && c <= 0x7e) || c == '\t' || c == '\n'))
+			return false;
+		if (c == '\n')
+			out[i] = ' ';
+	}
+	return true;
+}
+
+// The words of the `__crash_info` section of one image, printed as the strings they point to. The section is treated as an
+// array of opaque 64-bit words: which word is which field is neither known nor recorded. A word is printed only if it points
+// into a readable mapping and holds a message by the rules of read_message. A pointer into an executable mapping is followed
+// only when it lies inside the `__TEXT,__cstring` section of the same image (the string literals of the image, found through
+// the public section table of <mach-o/loader.h>: SEG_TEXT, section type S_CSTRING_LITERALS, whose section name "__cstring" is the
+// one of the cctools assembler's .cstring directive) and the message ends inside that section; any other executable target
+// is skipped, so that no instruction byte is ever read as text. The section name `__crash_info` is the one of the public
+// CrashReporterClient.h stub in src/duct/include. Returns the number of messages printed.
+static int print_image_info(unsigned long long header_addr, unsigned long long path_addr)
+{
+	struct image im;
+	if (!load_image(header_addr, path_addr, &im) || im.info_size < sizeof(unsigned long long))
+		return 0;
+
+	unsigned long long cstr_lo = im.cstr_size ? im.cstr_addr + im.slide : 0, cstr_hi = cstr_lo + im.cstr_size;
+	unsigned long long words[MAX_INFO_WORDS];
+	unsigned long count = im.info_size / sizeof(unsigned long long);
+	if (count > MAX_INFO_WORDS)
+		count = MAX_INFO_WORDS;
+	if (!safe_read(im.info_addr + im.slide, words, count * sizeof(words[0])))
+		return 0;
+
+	char text[INFO_TEXT_MAX + 2];
+	int printed = 0;
+	for (unsigned long i = 0; i < count; i++) {
+		unsigned long long value = words[i] & VA_MASK;
+		if (words[i] != value || value < 0x10000)
+			continue;
+		unsigned long long lo, hi;
+		bool readable, executable;
+		if (crash_report_region_of(value, &lo, &hi, &readable, &executable) != 1 || !readable)
+			continue;
+		unsigned long long room = hi - value;
+		if (executable) {
+			if (im.cstr_size == 0 || value < cstr_lo || value >= cstr_hi)
+				continue;
+			if (room > cstr_hi - value)
+				room = cstr_hi - value;
+		}
+		if (!read_message(value, room, text))
+			continue;
+		__simple_fprintf(2, "crash info: %s: word %d: \"%s\"\n", im.path, (int)i, text);
+		printed++;
+	}
+	return printed;
+}
+
+// dyld's own image is not in the table, so a message of dyld itself is not covered.
+static void print_all_infos(void)
+{
+	unsigned long long array, count;
+	if (!image_table(&array, &count)) {
+		__simple_fprintf(2, "crash info: image table unavailable\n");
+		return;
+	}
+	int printed = 0;
+	struct dyld_image_info chunk[32];
+	for (unsigned long long i = 0; i < count;) {
+		unsigned long n = count - i < 32 ? (unsigned long)(count - i) : 32;
+		if (!safe_read(array + i * sizeof(struct dyld_image_info), chunk, n * sizeof(struct dyld_image_info))) {
+			__simple_fprintf(2, "crash info: image table unreadable after %d messages\n", printed);
+			return;
+		}
+		for (unsigned long j = 0; j < n; j++)
+			printed += print_image_info((unsigned long long)chunk[j].imageLoadAddress, (unsigned long long)chunk[j].imageFilePath);
+		i += n;
+	}
+	if (printed == 0)
+		__simple_fprintf(2, "crash info: none\n");
+}
+
 #endif // __aarch64__
+
+void crash_trace_print_info(void)
+{
+#if defined(__aarch64__)
+	print_all_infos();
+#else
+	__simple_fprintf(2, "crash info: not supported on this architecture\n");
+#endif
+}
 
 void crash_trace_print_frames(const struct linux_ucontext* ctxt)
 {

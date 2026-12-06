@@ -9,6 +9,7 @@
 //
 //   DARLING_CRASH_FPWALK=1  the crash report (crash_report.h) gains the call chain of the faulting thread
 //   DARLING_ABORT_TRACE=1   darling_abort_trace() prints the call chain of its caller
+//   DARLING_CRASH_INFO=1    the crash report also prints the messages the images of the process stored for a crash reporter
 //
 // A chain is the saved frame-pointer chain of the thread's own stack (arm64 only). Every memory read goes
 // through process_vm_readv on our own process, which fails with EFAULT instead of faulting, so a corrupt
@@ -19,6 +20,7 @@
 // The dyld build of this library has its own copy of these flags; only _libkernel_init sets them, so dyld's own aborts
 // (a missing symbol, for one) are not traced by darling_abort_trace.
 extern bool crash_fpwalk_on;
+extern bool crash_info_on;
 extern bool abort_trace_on;
 
 // Reads the environment given to __libkernel_init (called by crash_report_enable).
@@ -26,6 +28,15 @@ void crash_trace_enable(const char* envp[]);
 
 // Prints, to fd 2, the frames of the faulting thread described by ctxt: the pc, the lr and the frame-pointer chain.
 void crash_trace_print_frames(const struct linux_ucontext* ctxt);
+
+// Prints, to fd 2, one line "crash info: <image>: word <n>: "<text>"" for every word of the `__crash_info` section of every
+// image that points to a message. A message is a string of 4 to 240 printable ASCII characters that ends in a NUL and lies in
+// a readable mapping. In an executable mapping a message is printed only if it lies, with its NUL, inside the __TEXT,__cstring
+// section of the same image (type S_CSTRING_LITERALS, no instruction attributes, inside the __TEXT segment, from the section
+// table); every other executable target prints nothing. The words are opaque: the layout of
+// the section is not used. The text is a lead for a person reading a failing run, never evidence of how a framework works and
+// never an input to our code.
+void crash_trace_print_info(void);
 
 // Prints a block "darling abort trace" with <what>[: <detail>] and the call chain of the caller, when
 // DARLING_ABORT_TRACE=1. Exported for the other system libraries that raise fatal errors (abort, assert,
