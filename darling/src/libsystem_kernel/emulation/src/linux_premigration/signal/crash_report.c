@@ -19,7 +19,9 @@
 // (<mach-o/dyld_images.h>): the map bounds the mapping that holds the address, and the image is the one whose
 // header address is the greatest at or below it inside that mapping. Nothing inside an image is read.
 // DARLING_CRASH_FPWALK=1 adds the call chain of the faulting thread (crash_trace.h) for people debugging a program
-// under Darling; it is off by default and tested by tests/crash-report-fpwalk.
+// under Darling, and DARLING_CRASH_INFO=1 prints the messages that images stored for a crash reporter (crash_trace.h; the
+// only other reads inside an image, they go through the section table); both are off by default and tested by
+// tests/crash-report-fpwalk.
 
 extern int getpid(void);
 
@@ -319,7 +321,7 @@ void crash_report_enable(const char* envp[])
 {
 	crash_trace_enable(envp);
 
-	bool wanted = crash_fpwalk_on;	// the call chain is part of the report
+	bool wanted = crash_fpwalk_on || crash_info_on;	// the call chain and the messages are part of the report
 	for (int i = 0; !wanted && envp && envp[i]; i++)
 		wanted = crash_report_str_eq(envp[i], "DARLING_CRASH_REPORT=1");
 	if (!wanted && !abort_trace_on)
@@ -355,7 +357,7 @@ void crash_report_print(int bsd_signum, const struct linux_siginfo* info, const 
 	// a spin count, so a slow reader of /proc cannot be outrun.
 	if (!__sync_bool_compare_and_swap(&g_state, 0, 1)) {
 		// a call chain takes longer than the lines of the report: the loser of the race must not cut it short
-		long long deadline = monotonic_ms() + (crash_fpwalk_on ? REPORT_WAIT_FPWALK_MS : REPORT_WAIT_MS);
+		long long deadline = monotonic_ms() + (crash_fpwalk_on || crash_info_on ? REPORT_WAIT_FPWALK_MS : REPORT_WAIT_MS);
 		while (g_state != 2 && monotonic_ms() < deadline)
 			LINUX_SYSCALL(__NR_sched_yield);
 		return;
@@ -387,6 +389,8 @@ void crash_report_print(int bsd_signum, const struct linux_siginfo* info, const 
 #endif
 	if (crash_fpwalk_on)
 		crash_trace_print_frames(ctxt);
+	if (crash_info_on)
+		crash_trace_print_info();
 	__simple_fprintf(2, "=== end darling crash report ===\n");
 	__sync_synchronize();
 	g_state = 2;
