@@ -297,7 +297,7 @@ static void describe_fault(int bsd_signum, const struct linux_siginfo* info, cha
 	}
 }
 
-int crash_report_region_of(unsigned long long addr, unsigned long long* lo, unsigned long long* hi, bool* readable)
+int crash_report_region_of(unsigned long long addr, unsigned long long* lo, unsigned long long* hi, bool* readable, bool* executable)
 {
 	struct region r;
 	int found = find_region(addr, &r);
@@ -305,6 +305,7 @@ int crash_report_region_of(unsigned long long addr, unsigned long long* lo, unsi
 		*lo = r.lo;
 		*hi = r.hi;
 		*readable = r.perms[0] == 'r';
+		*executable = r.perms[2] == 'x';
 	}
 	return found;
 }

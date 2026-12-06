@@ -16,9 +16,9 @@ bool crash_report_str_eq(const char* a, const char* b);
 
 #define VA_MASK 0x0000ffffffffffffULL
 
-// The mapping that holds addr, from /proc/self/maps: 1 found (lo, hi and whether it is readable are set),
+// The mapping that holds addr, from /proc/self/maps: 1 found (lo, hi and whether it is readable and executable are set),
 // 0 not mapped, -1 the map could not be read.
-int crash_report_region_of(unsigned long long addr, unsigned long long* lo, unsigned long long* hi, bool* readable);
+int crash_report_region_of(unsigned long long addr, unsigned long long* lo, unsigned long long* hi, bool* readable, bool* executable);
 
 // The address of dyld's all-image-infos table cached at init; 0 when neither the report nor DARLING_ABORT_TRACE is on.
 unsigned long long crash_report_image_infos(void);
