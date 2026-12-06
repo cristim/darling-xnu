@@ -281,10 +281,10 @@ static void walk_chain(unsigned long long fp, unsigned long long sp, int next_in
 	// The stack is the mapping of sp. After an overflow sp is in the guard page or below the mapping: the chain is still
 	// good, so the mapping of the frame pointer stands in for it (fp >= sp is checked below either way).
 	unsigned long long lo, hi;
-	bool readable;
-	int found = crash_report_region_of(sp, &lo, &hi, &readable);
+	bool readable, executable;
+	int found = crash_report_region_of(sp, &lo, &hi, &readable, &executable);
 	if (found != 1 || !readable)
-		found = crash_report_region_of(fp, &lo, &hi, &readable);
+		found = crash_report_region_of(fp, &lo, &hi, &readable, &executable);
 	if (found != 1 || !readable) {
 		__simple_fprintf(2, "frames end: %s\n", found < 0 ? "the memory map could not be read" : "neither sp nor fp is in a readable mapping");
 		return;
