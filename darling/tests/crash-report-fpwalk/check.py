@@ -7,6 +7,7 @@ RESULT_DIR holds <case>.<mode>.out / .err / .rc for every case of crash_fpwalk_t
   off      neither variable set
   fpwalk   DARLING_CRASH_FPWALK=1
   trace    DARLING_ABORT_TRACE=1
+  info     DARLING_CRASH_INFO=1 (case info only)
 (a mode that is not in the directory is not checked). The guest is started by the person running the test, the way
 tests/crash-report/run.py does it; every case is one process. What the program printed before it crashed (EXPECT lines,
 computed with dladdr) is the oracle:
@@ -17,7 +18,9 @@ computed with dladdr) is the oracle:
     "frames end:" line holds the "EXPECT end" text (cases with a broken frame-pointer chain); the exit status equals
     the one with the mode off (the diagnostic never changes how the process dies);
   * trace: for the cases that go through an abort path, one "darling abort trace" block with the expected "what"
-    line and the chain, and again the same exit status.
+    line and the chain, and again the same exit status;
+  * info (case info): inside the one crash report, one "crash info" line for exactly the messages of "EXPECT info", from the
+    image of "EXPECT infoimage", at words 1, 2 and 6, and none containing an "EXPECT noinfo" text.
 Exit status 0 only if everything passes. --self-test runs only the checks of the checker (no guest needed).
 """
 import os
@@ -29,7 +32,7 @@ TBEGIN, TEND = "=== darling abort trace ===", "=== end darling abort trace ==="
 FRAME = re.compile(r"^frame (\d+)( pc| lr)?: (.*?)\+0x([0-9a-fA-F]+)(?: \((.*)\+0x([0-9a-fA-F]+)\))?$")
 NOIMG = re.compile(r"^frame (\d+)( pc| lr)?: no image, address 0x[0-9a-fA-F]+$")
 
-CASES = ["abort", "payload", "assert", "stackchk", "tail", "dispatch", "trap", "null", "thread", "fp0", "fpodd", "fpfar", "fphigh", "fploop", "overflow", "wild"]
+CASES = ["abort", "payload", "assert", "stackchk", "tail", "info", "dispatch", "trap", "null", "thread", "fp0", "fpodd", "fpfar", "fphigh", "fploop", "overflow", "wild"]
 # the abort paths and what the trace block must say; the other cases raise their signal by themselves
 TRACE_WHAT = {
     "abort": "abort",
@@ -37,6 +40,7 @@ TRACE_WHAT = {
     "assert": "abort",
     "stackchk": "__abort",
     "dispatch": "libdispatch crash: BUG IN CLIENT OF LIBDISPATCH: Unbalanced call to dispatch_group_leave()",
+    "info": "abort",
     "payload": "abort_with_payload: namespace 7 code 42 flags 0x0 reason: reason from the fpwalk test",
 }
 
@@ -113,6 +117,40 @@ def check_block(case, block, out, fail, what=None):
             fail("the what line is %r, expected it to start with %r" % (wl, what))
 
 
+def check_info(case, res, off_rc, f):
+    out, err = res["out"], res["err"]
+    lines = [l for l in err.splitlines() if l.startswith("crash info: ")]
+    words = [l for l in lines if re.search(r": word \d+: \"", l)]
+    if case != "info":
+        if words:
+            f("crash info lines for a case with no messages: %r" % words[:2])
+        return
+    image = [l.split(" ", 2)[2] for l in out.splitlines() if l.startswith("EXPECT infoimage ")]
+    want = [l[len("EXPECT info "):] for l in out.splitlines() if l.startswith("EXPECT info ") and not l.startswith("EXPECT infoimage")]
+    nowant = [l[len("EXPECT noinfo "):] for l in out.splitlines() if l.startswith("EXPECT noinfo ")]
+    if err.count(BEGIN) != 1 or err.count(END) != 1:
+        f("expected exactly one crash report")
+        return
+    block = err[err.index(BEGIN):err.index(END)]
+    got = {}
+    for l in block.splitlines():
+        m = re.match(r'^crash info: (.*?): word (\d+): "(.*)"$', l)
+        if m:
+            got[m.group(3)] = (m.group(1), int(m.group(2)))
+    for text in want:
+        if text not in got:
+            f("message %r was not printed" % text)
+        elif image and got[text][0] != image[0]:
+            f("message %r is attributed to %s, not %s" % (text, got[text][0], image[0]))
+    if sorted(w for _, w in got.values()) != [1, 2, 6]:
+        f("printed words %r, expected exactly words 1, 2 and 6" % sorted(w for _, w in got.values()))
+    for bad in nowant:
+        if any(bad in l for l in lines):
+            f("text %r must not be printed" % bad)
+    if off_rc is not None and res["rc"].strip() != off_rc:
+        f("exit status %s differs from %s with the mode off" % (res["rc"].strip(), off_rc))
+
+
 def check_case(case, res, failures):
     def fail(mode):
         return lambda msg: failures.append("%s %s: %s" % (case, mode, msg))
@@ -136,6 +174,8 @@ def check_case(case, res, failures):
             check_block(case, block, res["fpwalk"]["out"], f)
         if "off" in rc and rc["fpwalk"] != rc["off"]:
             f("exit status %s differs from %s with the mode off" % (rc["fpwalk"], rc["off"]))
+    if "info" in res:
+        check_info(case, res["info"], rc.get("off"), fail("info"))
     if "trace" in res:
         f = fail("trace")
         err = res["trace"]["err"]
@@ -173,6 +213,23 @@ def self_test():
         check_block("x", "\n".join(lines), out, fails.append)
         if not fails:
             problems.append("the checker accepts a doctored block: %s" % name)
+    out = "EXPECT infoimage /bin/p\nEXPECT info one message\nEXPECT info two message\nEXPECT noinfo hidden\n"
+
+    def report(lines):
+        return {"out": out, "err": BEGIN + "\n" + "\n".join(lines) + "\n" + END + "\n", "rc": "134"}
+    ok = ['crash info: /bin/p: word 1: "one message"', 'crash info: /bin/p: word 2: "two message"']
+    doctored = {
+        "good": (ok + ['crash info: /bin/p: word 6: "x"'], False),
+        "missing message": (ok[:1] + ['crash info: /bin/p: word 6: "x"'], True),
+        "wrong image": ([ok[0].replace("/bin/p", "/bin/q")] + ok[1:] + ['crash info: /bin/p: word 6: "x"'], True),
+        "extra word": (ok + ['crash info: /bin/p: word 6: "x"', 'crash info: /bin/p: word 7: "y"'], True),
+        "hidden text": (ok + ['crash info: /bin/p: word 6: "hidden stuff"'], True),
+    }
+    for name, (lines, bad) in doctored.items():
+        fails = []
+        check_info("info", report(lines), None, fails.append)
+        if bool(fails) != bad:
+            problems.append("check_info %s: failures %r" % (name, fails))
     for p in problems:
         print("SELF-TEST FAIL", p)
     return not problems
@@ -188,7 +245,7 @@ def main():
     failures = []
     for case in CASES:
         res = {}
-        for mode in ("off", "fpwalk", "trace"):
+        for mode in ("off", "fpwalk", "trace", "info"):
             try:
                 res[mode] = {e: open(os.path.join(d, "%s.%s.%s" % (case, mode, e)), "rb").read().decode("utf-8", "replace")
                              for e in ("out", "err", "rc")}

@@ -9,6 +9,9 @@
 //   EXPECT chain <name> <name> ...   symbols that must appear in this order (innermost first) in the frame lines
 //   EXPECT sym <name> <image> <hex>  where the symbol lives: the image path and its offset from the image header
 //   EXPECT end <text>                the text the "frames end:" line must contain (cases that corrupt the chain)
+//   EXPECT info <text>               a message that "crash info" must print (case info)
+//   EXPECT noinfo <text>             text that no "crash info" line may contain (case info)
+//   EXPECT infoimage <path>          the image that holds the section of the case info
 //   EXPECT noimage                   frame 0 must be "no image" (the pc is in no image)
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -94,6 +97,40 @@ void fpwalk_tail_inner(void);
 __asm__(".text\n.globl _fpwalk_tail_inner\n.p2align 2\n_fpwalk_tail_inner:\n\tstp x29, x30, [sp, #-16]!\n\tmov x29, sp\n\tbl _abort\n");
 void NOINLINE fpwalk_tail_after(void) { __builtin_trap(); }
 
+// A section named __crash_info in this program, filled by the case "info" with pointers to strings of every kind: only a
+// message in a readable mapping, printable, NUL-terminated within 240 bytes and at least 4 long may print, and a pointer into an
+// executable mapping only if it points into this image's __TEXT,__cstring (word 2 does, words 3 and 9 do not).
+__attribute__((section("__DATA,__crash_info"), used)) unsigned long long fpwalk_crash_info[16];
+__attribute__((section("__TEXT,__const"), used)) static const char fpwalk_text_const[] = "text const section message, never printed";
+
+static void NOINLINE crash_info_case(void)
+{
+	Dl_info info;
+	dladdr((const void*)crash_info_case, &info);
+	printf("EXPECT infoimage %s\n", info.dli_fname);
+	char* one = strdup("heap message one");
+	char* two = strdup("second heap message");
+	char* too_short = strdup("abc");
+	char* binary = strdup("bin\x01\x02ary text");
+	char* unterminated = malloc(400);
+	memset(unterminated, 'A', 400);
+	fpwalk_crash_info[10] = 5;
+	fpwalk_crash_info[11] = (unsigned long long)(uintptr_t)one | (1ULL << 60);	// a tagged pointer
+	fpwalk_crash_info[1] = (unsigned long long)(uintptr_t)one;
+	fpwalk_crash_info[2] = (unsigned long long)(uintptr_t)"literal in this image cstring section";
+	fpwalk_crash_info[3] = (unsigned long long)(uintptr_t)crash_info_case;
+	fpwalk_crash_info[4] = (unsigned long long)(uintptr_t)unterminated;
+	fpwalk_crash_info[5] = (unsigned long long)(uintptr_t)binary;
+	fpwalk_crash_info[6] = (unsigned long long)(uintptr_t)two;
+	fpwalk_crash_info[7] = (unsigned long long)(uintptr_t)too_short;
+	fpwalk_crash_info[8] = 0xdead00001000ULL;
+	fpwalk_crash_info[9] = (unsigned long long)(uintptr_t)fpwalk_text_const;
+	printf("EXPECT info heap message one\nEXPECT info second heap message\nEXPECT info literal in this image cstring section\n");
+	printf("EXPECT noinfo text const section\nEXPECT noinfo AAAAAAAA\nEXPECT noinfo abc\nEXPECT noinfo binary\nEXPECT noinfo ary text\n");
+	fflush(stdout);
+	abort();
+}
+
 static void* thread_body(void* arg)
 {
 	(void)arg;
@@ -127,7 +164,7 @@ static int NOINLINE recurse(int n)
 int main(int argc, char** argv)
 {
 	if (argc != 2) {
-		fprintf(stderr, "usage: %s abort|payload|assert|stackchk|trap|null|tail|dispatch|thread|fp0|fpodd|fpfar|fphigh|fploop|overflow|wild\n", argv[0]);
+		fprintf(stderr, "usage: %s abort|payload|assert|stackchk|trap|null|tail|info|dispatch|thread|fp0|fpodd|fpfar|fphigh|fploop|overflow|wild\n", argv[0]);
 		return 2;
 	}
 	const char* c = argv[1];
@@ -142,6 +179,8 @@ int main(int argc, char** argv)
 		RUN(fpwalk_stackchk, "__stack_chk_fail", __stack_chk_fail);
 	else if (!strcmp(c, "trap"))
 		RUN(fpwalk_trap, NULL, NULL);
+	else if (!strcmp(c, "info"))
+		crash_info_case();
 	else if (!strcmp(c, "tail")) {
 		printf("EXPECT chain abort fpwalk_tail_inner\n");
 		expect_sym("abort", (const void*)abort);
