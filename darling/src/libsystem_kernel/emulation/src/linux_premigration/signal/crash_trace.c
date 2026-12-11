@@ -1,4 +1,5 @@
 #include <darling/emulation/linux_premigration/signal/crash_trace.h>
+#include <darling/emulation/linux_premigration/signal/crash_segments.h>
 #include <darling/emulation/linux_premigration/signal/crash_report.h>
 
 #include <stddef.h>
@@ -60,10 +61,6 @@ static bool safe_read(unsigned long long addr, void* buf, unsigned long n)
 	long r = LINUX_SYSCALL(__NR_process_vm_readv, LINUX_SYSCALL(__NR_gettid), &local, 1, &remote, 1, 0);
 	return r == (long)n;
 }
-
-struct segment_range {
-	unsigned long long vmaddr, vmsize;
-};
 
 struct image {
 	unsigned long long header;
@@ -242,11 +239,7 @@ static bool load_image(unsigned long long header_addr, unsigned long long path_a
 
 static bool image_holds(const struct image* im, unsigned long long addr)
 {
-	for (int i = 0; i < im->segment_count; i++) {
-		if (addr - (im->segments[i].vmaddr + im->slide) < im->segments[i].vmsize)
-			return true;
-	}
-	return false;
+	return crash_segments_hold(im->segments, im->segment_count, im->slide, addr);
 }
 
 // The defined symbol of the image's own symbol table with the greatest address at or below addr.
@@ -469,6 +462,16 @@ static void print_all_infos(void)
 }
 
 #endif // __aarch64__
+
+bool crash_trace_image_holds(unsigned long long header, unsigned long long path, unsigned long long addr)
+{
+#if defined(__aarch64__)
+	struct image im;
+	return load_image(header, path, &im) && image_holds(&im, addr);
+#else
+	return true;	// the image table is only read on arm64, where the report was written and tested
+#endif
+}
 
 void crash_trace_print_info(void)
 {

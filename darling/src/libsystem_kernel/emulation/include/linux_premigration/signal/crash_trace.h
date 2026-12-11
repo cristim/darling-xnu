@@ -38,6 +38,11 @@ void crash_trace_print_frames(const struct linux_ucontext* ctxt);
 // never an input to our code.
 void crash_trace_print_info(void);
 
+// True when addr lies inside a mapped segment of the image whose Mach-O header is at `header` (`path` is the address of
+// the path dyld lists for it, only used to fill the image record). False when the header cannot be read or addr is
+// outside every segment, so a report never names an image for an address that is merely above its header.
+bool crash_trace_image_holds(unsigned long long header, unsigned long long path, unsigned long long addr);
+
 // Prints a block "darling abort trace" with <what>[: <detail>] and the call chain of the caller, when
 // DARLING_ABORT_TRACE=1. Exported for the other system libraries that raise fatal errors (abort, assert,
 // stack protector, dispatch); they must reference it weakly, so that they still load next to a

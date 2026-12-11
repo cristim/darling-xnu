@@ -17,7 +17,8 @@
 // else about them (no address, offset or symbol), never reads the instruction at pc, and walks no stack. An address
 // is matched to an image only through the memory map (/proc/self/maps) and the public dyld_all_image_infos table
 // (<mach-o/dyld_images.h>): the map bounds the mapping that holds the address, and the image is the one whose
-// header address is the greatest at or below it inside that mapping. Nothing inside an image is read.
+// header address is the greatest at or below it inside that mapping and whose mapped segments (its load commands) hold
+// the address; otherwise no image is named. Nothing else inside an image is read.
 // DARLING_CRASH_FPWALK=1 adds the call chain of the faulting thread (crash_trace.h) for people debugging a program
 // under Darling, and DARLING_CRASH_INFO=1 prints the messages that images stored for a crash reporter (crash_trace.h; the
 // only other reads inside an image, they go through the section table); both are off by default and tested by
@@ -184,7 +185,9 @@ static bool image_path_for(unsigned long long addr, const struct region* r, char
 			best_path = images[i].imageFilePath;
 		}
 	}
-	if (best_path == NULL)
+	// the greatest header at or below addr is not the image that holds it: an image dyld does not list (one mapped
+	// from the shared cache and replaced by a loaded copy) leaves its code between two listed headers
+	if (best_path == NULL || !crash_trace_image_holds(best, (unsigned long long)best_path, addr))
 		return false;
 
 	unsigned long long p = (unsigned long long)best_path;
