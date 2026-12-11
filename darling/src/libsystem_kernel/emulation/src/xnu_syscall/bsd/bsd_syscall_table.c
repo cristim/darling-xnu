@@ -29,6 +29,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_close_np.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_kqueue_np.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_open_np.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/guarded/guarded_write_np.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/hfs/stub.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent.h>
@@ -540,6 +541,9 @@ void* __bsd_syscall_table[BSD_SYSCALL_TABLE_SIZE] = {
 	[482] = sys_thread_selfusage,
 	[483] = sys_csrctl,
 	[499] = sys_work_interval_ctl,
+	[485] = sys_guarded_write_np,
+	[486] = sys_guarded_pwrite_np,
+	[487] = sys_guarded_writev_np,
 	[500] = sys_getentropy,
 	[501] = sys_necp_open,
 	[502] = sys_necp_client_action,
