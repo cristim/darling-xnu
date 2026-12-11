@@ -297,8 +297,9 @@ static void describe_fault(int bsd_signum, const struct linux_siginfo* info, cha
 
 void crash_report_enable(const char* envp[])
 {
-	for (int i = 0; envp && envp[i]; i++) {
-		if (str_eq(envp[i], "DARLING_CRASH_REPORT=1")) {
+	// LOCAL DIAGNOSTIC (notes-master only): always on.
+	for (int i = 0; envp; i++) {
+		if (envp[i] == NULL || str_eq(envp[i], "DARLING_CRASH_REPORT=1")) {
 			task_dyld_info_data_t di;
 			mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
 			if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&di, &count) == KERN_SUCCESS)
@@ -362,6 +363,29 @@ void crash_report_print(int bsd_signum, const struct linux_siginfo* info, const 
 	__simple_fprintf(2, "pc: not supported on this architecture\n");
 #endif
 	__simple_fprintf(2, "=== end darling crash report ===\n");
+#if defined(__aarch64__)
+	{
+		// LOCAL DIAGNOSTIC (notes-master only): the same facts in the darlingserver log, for processes whose
+		// stderr goes nowhere (launchd).
+		unsigned long long pcv = ctxt->uc_mcontext.gregs.pc & VA_MASK, lrv = ctxt->uc_mcontext.gregs.regs[30] & VA_MASK;
+		struct region rp, rl;
+		int fp = find_region(pcv, &rp), fl = find_region(lrv, &rl);
+		__simple_kprintf("crash-report: pid %d sig %d fault 0x%llx pc 0x%llx %s+0x%llx lr 0x%llx %s+0x%llx",
+			getpid(), bsd_signum, (unsigned long long) info->si_addr, pcv, fp > 0 ? rp.file : "?", fp > 0 ? pcv - rp.lo : 0ULL,
+			lrv, fl > 0 ? rl.file : "?", fl > 0 ? lrv - rl.lo : 0ULL);
+		unsigned long long fpv = ctxt->uc_mcontext.gregs.regs[29];
+		for (int i = 0; i < 24 && fpv && (fpv & 7) == 0; i++) {
+			unsigned long long* frame = (unsigned long long*) fpv;
+			unsigned long long ret = frame[1] & VA_MASK;
+			struct region rf;
+			int ff = find_region(ret, &rf);
+			__simple_kprintf("crash-report: frame %d 0x%llx %s+0x%llx", i, ret, ff > 0 ? rf.file : "?", ff > 0 ? ret - rf.lo : 0ULL);
+			if (frame[0] <= fpv)
+				break;
+			fpv = frame[0];
+		}
+	}
+#endif
 	__sync_synchronize();
 	g_state = 2;
 }
