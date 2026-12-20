@@ -12,8 +12,9 @@
 // Crash report for guest processes. It runs in the fatal-signal path of sigexc_handler and prints, to fd 2:
 // the signal, why it was raised, what kind of address faulted, and the image that holds pc and lr.
 //
-// Clean-room limits, deliberate and checked by tests/crash-report: the report names images and nothing
-// else about them (no address, offset or symbol), never reads the instruction at pc, and walks no stack.
+// Clean-room limits, deliberate and checked by tests/crash-report: the report names images and files, with an
+// offset only where dyld has no image for the address (or lists it under an earlier mapping of the same file),
+// never a symbol, never reads the instruction at pc, and walks no stack.
 // An address is matched to an image only through the memory map (/proc/self/maps) and the public
 // dyld_all_image_infos table (<mach-o/dyld_images.h>): the map bounds the mapping that holds the address,
 // and the image is the one whose header address is the greatest at or below it inside that mapping. Nothing
@@ -35,7 +36,7 @@ static unsigned long long g_all_image_infos = 0;
 #define REPORT_WAIT_MS 2000
 
 struct region {
-	unsigned long long lo, hi;
+	unsigned long long lo, hi, file_off;
 	char perms[5];
 	char file[PATH_MAX_SHOWN];
 };
@@ -92,6 +93,10 @@ static void parse_map_line(const char* line, struct region* r)
 	for (int i = 0; i < 4 && *p && *p != ' '; i++, p++)
 		r->perms[i] = *p;
 	r->perms[4] = '\0';
+	const char* q = p;
+	while (*q == ' ')
+		q++;
+	r->file_off = parse_hex(&q);
 	for (int field = 0; field < 4; field++) {
 		while (*p && *p != ' ')
 			p++;
@@ -149,9 +154,12 @@ static bool region_covers(const struct region* r, unsigned long long addr, unsig
 	return r->perms[0] == 'r' && addr >= r->lo && addr + size >= addr && addr + size <= r->hi;
 }
 
-// The path dyld lists for the image whose header is the greatest at or below addr inside region r. False when
-// the table cannot be trusted or no image header lies in the mapping.
-static bool image_path_for(unsigned long long addr, const struct region* r, char* out, int max)
+// The path dyld lists for the image whose header is the greatest at or below addr inside region r, or, when
+// none lies in r, the greatest below it in an earlier mapping of the same file (an image whose pages were
+// split into several mappings by a protection change). *hdr_out is that header's address. False when the
+// table cannot be trusted or no matching image header exists.
+static bool image_path_for(unsigned long long addr, const struct region* r, char* out, int max,
+	unsigned long long* hdr_out, bool* split_out)
 {
 	struct region tr;
 	if (g_all_image_infos == 0)
@@ -180,8 +188,21 @@ static bool image_path_for(unsigned long long addr, const struct region* r, char
 			best_path = images[i].imageFilePath;
 		}
 	}
+	*split_out = false;
+	if (best_path == NULL && r->file[0]) {
+		for (unsigned long long i = 0; i < count; i++) {
+			unsigned long long hdr = (unsigned long long)images[i].imageLoadAddress;
+			struct region hr;
+			if (hdr <= addr && hdr >= best && find_region(hdr, &hr) == 1 && str_eq(hr.file, r->file)) {
+				best = hdr;
+				best_path = images[i].imageFilePath;
+				*split_out = true;
+			}
+		}
+	}
 	if (best_path == NULL)
 		return false;
+	*hdr_out = best;
 
 	unsigned long long p = (unsigned long long)best_path;
 	if (find_region(p, &tr) != 1 || tr.perms[0] != 'r')
@@ -202,10 +223,27 @@ static void describe_address(unsigned long long addr, char* out, int max)
 	int found = find_region(addr, &r);
 	if (found < 0) {
 		str_copy(out, "unknown (memory map unavailable)", max);
-	} else if (found == 0) {
+		return;
+	}
+	if (found == 0) {
 		str_copy(out, "not mapped", max);
-	} else if (!image_path_for(addr, &r, out, max)) {
-		str_copy(out, r.file[0] ? "no image (file-backed region)" : "no image (anonymous region)", max);
+		return;
+	}
+
+	char path[PATH_MAX_SHOWN];
+	unsigned long long hdr = 0;
+	bool split = false;
+	if (image_path_for(addr, &r, path, sizeof(path), &hdr, &split)) {
+		if (split)
+			__simple_snprintf(out, max, "%s (image base 0x%llx, +0x%llx)", path, hdr, addr - hdr);
+		else
+			str_copy(out, path, max);
+	} else if (r.file[0]) {
+		// dyld does not list the file: name it and the offset in it, so the crash can be placed
+		__simple_snprintf(out, max, "no image (file-backed region) %s +0x%llx (mapping base 0x%llx)", r.file,
+			r.file_off + (addr - r.lo), r.lo);
+	} else {
+		str_copy(out, "no image (anonymous region)", max);
 	}
 }
 
@@ -291,7 +329,8 @@ static void describe_fault(int bsd_signum, const struct linux_siginfo* info, cha
 		else if (found == 0)
 			str_copy(out, "not mapped", max);
 		else
-			str_copy(out, info->si_code == 2 ? "mapped, access not permitted" : "mapped", max);
+			__simple_snprintf(out, max, "%s, %s", info->si_code == 2 ? "mapped, access not permitted" : "mapped",
+				r.file[0] ? r.file : "anonymous region");
 	}
 }
 

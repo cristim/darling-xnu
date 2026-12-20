@@ -28,7 +28,7 @@ import subprocess
 import sys
 
 RACE_RUNS = 8   # the race case is run in separate processes: which thread wins, and whether the loser cuts the report short, varies
-CASES = ["null", "abort", "trap", "wild", "highbits", "library", "anon", "ill", "rodata", "thread"] + ["race%d" % i for i in range(RACE_RUNS)] + ["term", "handler"]
+CASES = ["null", "abort", "trap", "wild", "highbits", "library", "anon", "ill", "rodata", "filemap", "thread"] + ["race%d" % i for i in range(RACE_RUNS)] + ["term", "handler"]
 KEYS = ["process", "signal", "fault", "pc", "lr"]
 BEGIN = "=== darling crash report v1 ==="
 END = "=== end darling crash report ==="
@@ -118,18 +118,22 @@ def check_report(case, out, err, rc, failures):
         return
     fields = {l.partition(": ")[0]: l.partition(": ")[2] for l in body}
 
+    # an address in a mapped file that dyld does not list: the file and the offset in it are the one place a
+    # hex number is allowed, and only on the pc and lr lines
+    fallback = r"no image \(file-backed region\) \S+ \+0x[0-9a-f]+ \(mapping base 0x[0-9a-f]+\)"
     shapes = {
         "process": r"pid \d+ tid \d+",
         "signal": r"SIG[A-Z]+ \(\d+\) si_code -?\d+( \([A-Z_]+\))?",
         "fault": r"n/a|not mapped|mapped|mapped, access not permitted|high bits set \(not a canonical address\)"
-                 r"|unknown \(memory map unavailable\)|null-relative, offset \d{1,5}",
+                 r"|unknown \(memory map unavailable\)|null-relative, offset \d{1,5}"
+                 r"|mapped(, access not permitted)?, .+",
     }
     for key, shape in shapes.items():
         if not re.fullmatch(shape, fields[key]):
             fail("the %s line has an unexpected shape: %r" % (key, fields[key]))
     # only the process line may carry a long number; an address in decimal or hex anywhere else is a leak
-    rest = "\n".join(l for l in body if not l.startswith("process: "))
-    if re.search(r"\d{6,}", rest) or re.search(r"0x[0-9a-fA-F]{5,}", block) or "+0x" in block:
+    rest = "\n".join(l for l in body if not l.startswith("process: ") and not re.fullmatch(r"(pc|lr): " + fallback, l))
+    if re.search(r"\d{6,}", rest) or re.search(r"0x[0-9a-fA-F]{5,}", rest) or "+0x" in rest:
         fail("a long number or hex address in the block outside the process line")
     m = re.fullmatch(r"null-relative, offset (\d+)", fields["fault"])
     if m and int(m.group(1)) >= 0x10000:
@@ -137,14 +141,19 @@ def check_report(case, out, err, rc, failures):
     # pc and lr must equal what the oracle said, in every case: an image path or a fixed phrase, nothing appended
     for key in ("pc", "lr"):
         want = expect.get(key + "-image", expect.get(key))
-        if want is None:
+        if key + "-file" in expect:
+            if not re.fullmatch(r"no image \(file-backed region\) \S*%s \+0x%s \(mapping base 0x[0-9a-f]+\)"
+                                % tuple(expect[key + "-file"].split()), fields[key]):
+                fail("%s %r does not name the file and offset %r" % (key, fields[key], expect[key + "-file"]))
+        elif want is None:
             fail("the program printed no expectation for %s" % key)
         elif fields[key] != want:
             fail("%s %r, expected %r" % (key, fields[key], want))
 
     if "signal" in expect and not fields.get("signal", "").startswith(expect["signal"] + " ("):
         fail("signal %r, expected %s" % (fields.get("signal"), expect["signal"]))
-    if "fault" in expect and fields.get("fault") != expect["fault"]:
+    if "fault" in expect and fields.get("fault") != expect["fault"] and not (
+            expect["fault"].startswith("mapped") and fields.get("fault", "").startswith(expect["fault"] + ", ")):
         fail("fault %r, expected %r" % (fields.get("fault"), expect["fault"]))
     if expect.get("tid") == "differs":
         m = re.match(r"pid (\d+) tid (\d+)$", fields.get("process", ""))
@@ -169,7 +178,14 @@ def self_test():
     problems = []
     if verdict(good):
         problems.append("the checker rejects a good report: %r" % verdict(good))
+    fb = "pc: no image (file-backed region) /tmp/f.bin +0x40 (mapping base 0x1c0000000)"
+    out_fb = "EXPECT pc-file f\\.bin 40\nEXPECT lr-image /bin/prog\nEXPECT signal SIGTRAP\n"
+    failures = []
+    check_report("filemap", out_fb, "\n".join([BEGIN, good[0], "signal: SIGTRAP (5) si_code 128 (SI_KERNEL)", "fault: n/a", fb, good[4], END]) + "\n", "133\n", failures)
+    if failures:
+        problems.append("the checker rejects a good file-backed report: %r" % failures)
     doctored = {
+        "offset on a listed image line elsewhere": good[:2] + ["fault: n/a +0x40 (mapping base 0x1c0000000)", good[3], good[4]],
         "decimal pc": good[:3] + ["pc: /bin/prog 281474976710655", good[4]],
         "image plus hex offset": good[:3] + ["pc: /bin/prog+0x1234", good[4]],
         "image plus decimal offset": good[:3] + ["pc: /bin/prog + 4660", good[4]],

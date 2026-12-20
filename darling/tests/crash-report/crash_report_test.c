@@ -6,11 +6,13 @@
 // Lines on stdout:  EXPECT <key> <value>
 //   pc-image   path of the image holding the crashing instruction
 //   lr-image   path of the image lr points into
+//   pc-file    "<file regex> <hex offset>": pc is in a mapped file dyld does not list
 //   pc         expected pc line when no image holds it
 //   signal     expected signal name
 //   fault      expected fault line
 //   tid        "differs": the report's tid must not be the pid
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -123,6 +125,27 @@ static void __attribute__((noinline)) store_to_read_only(void)
 	*(volatile char*)read_only_data = 1;
 }
 
+// An executable mapping of a plain file: dyld lists no image for it, so the report must name the file and the
+// offset of pc in it (0x40 here).
+static void __attribute__((noinline)) file_exec(void)
+{
+	static const char path[] = "/tmp/crash_report_filemap.bin";
+	uint32_t word = 0xd4200000;   // brk #0
+	char block[16384];
+	memset(block, 0, sizeof(block));
+	memcpy(block + 0x40, &word, sizeof(word));
+	FILE* f = fopen(path, "w");
+	fwrite(block, 1, sizeof(block), f);
+	fclose(f);
+	int fd = open(path, O_RDONLY);
+	void* page = mmap(NULL, sizeof(block), PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+	expect("signal", "SIGTRAP");
+	expect("fault", "n/a");
+	expect("pc-file", "crash_report_filemap\\.bin 40");
+	expect_image_of("lr-image", (const void*)file_exec);
+	((void (*)(void))((char*)page + 0x40))();
+}
+
 static void* thread_body(void* arg)
 {
 	(void)arg;
@@ -192,7 +215,7 @@ static void handler_installed(void)
 int main(int argc, char** argv)
 {
 	if (argc != 2) {
-		fprintf(stderr, "usage: %s null|abort|trap|wild|highbits|library|anon|ill|rodata|thread|race|term|handler\n", argv[0]);
+		fprintf(stderr, "usage: %s null|abort|trap|wild|highbits|library|anon|ill|rodata|filemap|thread|race|term|handler\n", argv[0]);
 		return 2;
 	}
 	const char* c = argv[1];
@@ -214,6 +237,8 @@ int main(int argc, char** argv)
 		anon_exec("SIGILL", 0x00000000);
 	else if (!strcmp(c, "rodata"))
 		store_to_read_only();
+	else if (!strcmp(c, "filemap"))
+		file_exec();
 	else if (!strcmp(c, "thread"))
 		thread_crash();
 	else if (!strcmp(c, "race"))
