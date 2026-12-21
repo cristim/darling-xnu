@@ -432,11 +432,12 @@ kern_return_t _kernelrpc_mach_vm_deallocate_trap_impl(
 	}
 }
 
-// Darling never reclaims purgeable memory, so every purgeable region stays VM_PURGABLE_NONVOLATILE and is never
-// VM_PURGABLE_EMPTY. XNU osfmk/vm/vm_user.c (_kernelrpc_mach_vm_purgable_control_trap): only the caller's own task is
-// served here, anything else returns MACH_SEND_INVALID_DEST so libsyscall falls back to the MIG routine.
-// GUESS: XNU rejects non-purgeable memory with KERN_INVALID_ARGUMENT; the address is not checked here.
-// GUESS: SET_STATE reports the previous state; a volatile-then-nonvolatile sequence reports NONVOLATILE, not VOLATILE.
+// Darling never reclaims purgeable memory, so every region reports VM_PURGABLE_NONVOLATILE and is never
+// VM_PURGABLE_EMPTY. Only the caller's own task is served. Another task is not reachable from this trap (no
+// darlingserver RPC exists) and MACH_SEND_INVALID_DEST would send libsyscall to a MIG path Darling lacks, so it gets
+// KERN_INVALID_ARGUMENT, what mach_vm_purgable_control (osfmk/vm/vm_user.c:2114) returns when it has no map.
+// The address and whether the region is purgeable are not checked; what XNU returns for non-purgeable memory and
+// what SET_STATE reports as the old state are pending Mac probe P63 (cl-notes-mac-requests.md).
 kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(
 				mach_port_name_t target,
 				mach_vm_offset_t address,
@@ -445,7 +446,7 @@ kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(
 )
 {
 	if (target != 0 && target != mach_task_self())
-		return MACH_SEND_INVALID_DEST;
+		return KERN_INVALID_ARGUMENT;
 
 	if (state == NULL)
 		return KERN_INVALID_ARGUMENT;
