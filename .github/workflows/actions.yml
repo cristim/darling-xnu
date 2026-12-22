@@ -8,7 +8,13 @@ jobs:
   full_regression:
     runs-on: ubuntu-latest
     steps:
+      - run: date +%s > $RUNNER_TEMP/start
       - name: Run Shared Action
         uses: cristim/darling-shared_github_actions@proof/all
         with:
           submodule-path: src/external/xnu
+      - name: Trim to what this build used
+        run: |
+          ccache --show-stats
+          ccache --evict-older-than $(( $(date +%s) - $(cat $RUNNER_TEMP/start) ))s
+          ccache --show-stats
