@@ -1,3 +1,4 @@
+// CFLAGS: -w
 // Copyright (C) 2026 Lubos Dolezel
 //
 // proc_pidinfo(PROC_PIDREGIONPATHINFO2): the region with the path of the vnode behind it.
