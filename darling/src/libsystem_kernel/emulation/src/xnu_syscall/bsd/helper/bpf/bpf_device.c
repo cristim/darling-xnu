@@ -61,6 +61,8 @@
 #include <libsimple/lock.h>
 
 #include <darling/emulation/common/base.h>
+#include <darling/emulation/common/guarded/table.h>
+#include <darling/emulation/common/internal_fd.h>
 #include <darling/emulation/conversion/errno.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/fcntl/fcntl.h>
@@ -189,6 +191,7 @@ _Static_assert(offsetof(struct bpf_ext_record_header, svc) == 44, "bh_svc offset
 #define LINUX_SO_DETACH_FILTER 27
 // Linux classic BPF ancillary load: 1 if the frame's VLAN tag was taken out.
 #define LINUX_SKF_AD_VLAN_TAG_PRESENT (0xfffff000u + 48)
+#define LINUX_SKF_AD_PKTTYPE (0xfffff000u + 4)
 #define LINUX_SO_TIMESTAMP 29
 #define LINUX_SCM_TIMESTAMP LINUX_SO_TIMESTAMP
 #define LINUX_SOL_PACKET 263
@@ -306,6 +309,7 @@ struct bpf_desc {
 
 	// Interface (BIOCSETIF)
 	int bound;
+	int loopback_tx;     // socket for writes on loopback; -1 until the first one
 	int ifindex;
 	char ifname[IFNAMSIZ];
 	uint16_t hatype;
@@ -430,6 +434,7 @@ static struct bpf_desc* desc_alloc(void)
 	memset(d, 0, sizeof(*d));
 	libsimple_lock_init(&d->lock);
 	d->refs = 1;
+	d->loopback_tx = -1;
 	return d;
 }
 
@@ -449,6 +454,11 @@ static void desc_release(struct bpf_desc* d)
 		sys_munmap(d->filter, d->filter_alloc);
 	if (d->scratch)
 		sys_munmap(d->scratch, d->bufs_alloc);
+	if (d->loopback_tx >= 0)
+	{
+		guard_table_remove(d->loopback_tx);
+		close_internal(d->loopback_tx);
+	}
 	sys_munmap(d, sizeof(*d));
 }
 
@@ -709,6 +719,22 @@ static void apply_filter_locked(int fd, struct bpf_desc* d)
 	if (!d->bound)
 		return;
 
+	// Linux also delivers the received copy of each loopback packet, which
+	// Darwin's lo0 does not tap. Dropped in the kernel, it takes no room in the
+	// socket and is not counted.
+	if (d->dlt == DLT_NULL)
+	{
+		struct bpf_program_insn outgoing_only[] = {
+			{ 0x20 /* ld w abs */, 0, 0, LINUX_SKF_AD_PKTTYPE },
+			{ 0x15 /* jeq k */, 0, 1, LINUX_PACKET_OUTGOING },
+			{ 0x06 /* ret k */, 0, 0, 0xffffffffu },
+			{ 0x06 /* ret k */, 0, 0, 0 },
+		};
+		struct linux_sock_fprog prog = { 4, outgoing_only };
+		l_setsockopt(fd, LINUX_SOL_SOCKET, LINUX_SO_ATTACH_FILTER, &prog, sizeof(prog));
+		return;
+	}
+
 	// The Linux kernel sees the same bytes as the program only for these
 	// link types; DLT_NULL frames are rewritten here first.
 	if (d->filter && (d->dlt == DLT_EN10MB || d->dlt == DLT_RAW))
@@ -749,22 +775,13 @@ static void apply_filter_locked(int fd, struct bpf_desc* d)
 	l_setsockopt(fd, LINUX_SOL_SOCKET, LINUX_SO_DETACH_FILTER, &unused, sizeof(unused));
 }
 
-// On loopback every packet also comes back in as received, so only one of
-// the two copies is kept: the received one unless only BPF_D_OUT is wanted.
-static int wants_outgoing(const struct bpf_desc* d)
-{
-	if (d->hatype == LINUX_ARPHRD_LOOPBACK)
-		return d->direction == BPF_D_OUT;
-	return (d->direction & BPF_D_OUT) != 0;
-}
-
 static void apply_direction_locked(int fd, struct bpf_desc* d)
 {
 	if (!d->bound)
 		return;
 	// Packets are filtered on direction in read() as well; this only spares
 	// the kernel the work.
-	int ignore = !wants_outgoing(d);
+	int ignore = !(d->direction & BPF_D_OUT);
 	l_setsockopt(fd, LINUX_SOL_PACKET, LINUX_PACKET_IGNORE_OUTGOING, &ignore, sizeof(ignore));
 }
 
@@ -944,7 +961,9 @@ static int prepare_capture(struct bpf_desc* d, uint8_t* frame, uint32_t got, uin
 	const struct linux_sockaddr_ll* from, struct bpf_capture* cap)
 {
 	cap->outgoing = from->sll_pkttype == LINUX_PACKET_OUTGOING;
-	if (cap->outgoing ? !wants_outgoing(d) : !(d->direction & BPF_D_IN))
+	// As on Darwin, loopback packets are only ever outgoing.
+	if (cap->outgoing ? !(d->direction & BPF_D_OUT)
+		: d->dlt == DLT_NULL || !(d->direction & BPF_D_IN))
 		return 0;
 
 	switch (d->dlt)
@@ -1223,6 +1242,28 @@ static long bpf_read(int fd, struct bpf_desc* d, uint8_t* buf, uint32_t len)
 
 // --- write ----------------------------------------------------------------
 
+// Linux hides a socket's own transmissions from it, and on loopback only the
+// outgoing copy is captured, so writes there go through a socket of their own.
+static int loopback_tx_locked(struct bpf_desc* d)
+{
+	if (d->loopback_tx < 0)
+	{
+		long tx = l_socket(LINUX_AF_PACKET, LINUX_SOCK_RAW | LINUX_SOCK_CLOEXEC, 0);
+		if (tx < 0)
+			return errno_linux_to_bsd(tx);
+		tx = darling_internal_fd(tx);
+		// Kept because closing a packet socket takes milliseconds.
+		int rv = guard_table_add(tx, guard_flag_prevent_close, NULL);
+		if (rv < 0)
+		{
+			close_internal(tx);
+			return rv;
+		}
+		d->loopback_tx = tx;
+	}
+	return d->loopback_tx;
+}
+
 static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t len)
 {
 	if ((d->oflags & O_ACCMODE) == O_RDONLY)
@@ -1235,12 +1276,15 @@ static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t l
 	int hdrcmplt = d->hdrcmplt;
 	uint8_t hwaddr[6];
 	memcpy(hwaddr, d->hwaddr, sizeof(hwaddr));
+	int tx = bound && len != 0 && dlt == DLT_NULL ? loopback_tx_locked(d) : fd;
 	libsimple_lock_unlock(&d->lock);
 
 	if (!bound)
 		return -ENXIO;
 	if (len == 0)
 		return 0;
+	if (tx < 0)
+		return tx;
 
 	struct linux_sockaddr_ll to;
 	memset(&to, 0, sizeof(to));
@@ -1327,7 +1371,7 @@ static long bpf_write(int fd, struct bpf_desc* d, const uint8_t* buf, uint32_t l
 	msg.msg_iov = iov;
 	msg.msg_iovlen = iovcnt;
 
-	long rv = l_sendmsg(fd, &msg, 0);
+	long rv = l_sendmsg(tx, &msg, 0);
 	if (rv < 0)
 		return errno_linux_to_bsd(rv);
 	return len;
@@ -1535,10 +1579,17 @@ static int bpf_ioctl(int fd, struct bpf_desc* d, unsigned int cmd, void* arg)
 			return 0;
 		}
 		case BIOCSHDRCOMP:
-			d->hdrcomp = *(int*) arg ? 1 : 0;
+		{
+			int hdrcomp = *(int*) arg;
+			// XNU cannot change the record layout once an interface is attached.
+			if ((hdrcomp != 0 && hdrcomp != 1) || d->bound)
+				return -EINVAL;
+			d->hdrcomp = hdrcomp;
 			return 0;
+		}
 		case BIOCGHDRCOMPON:
-			*(int*) arg = d->hdrcomp;
+			// Requested or not, records are never compressed.
+			*(int*) arg = 0;
 			return 0;
 
 		case BIOCGRSIG:
