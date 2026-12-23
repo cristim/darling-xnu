@@ -3,7 +3,6 @@
 
 #include <sys/errno.h>
 #include <sys/syslimits.h>
-#include <string.h>
 
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_proc.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrlimit.h>
