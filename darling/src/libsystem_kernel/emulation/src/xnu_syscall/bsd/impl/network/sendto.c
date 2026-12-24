@@ -41,6 +41,8 @@ static long sys_sendto_common(int fd, const void* buffer, unsigned long length,
 		return -EINVAL;
 
 	if (sockaddr != NULL) {
+		if (socket_is_connected_datagram(fd))
+			return -EISCONN;
 		fixed = __builtin_alloca(sockaddr_fixup_size_from_bsd(sockaddr, socklen));
 		ret = socklen = sockaddr_fixup_from_bsd_for_call(fixed, sockaddr, socklen, &dir_fd);
 		if (ret < 0)

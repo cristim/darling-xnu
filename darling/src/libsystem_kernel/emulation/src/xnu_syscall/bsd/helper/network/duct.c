@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/common_at.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/network/getpeername.h>
 #include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 
@@ -40,6 +41,32 @@ bool socket_is_local_datagram(int fd)
 {
 	return linux_socket_option(fd, LINUX_SO_TYPE) == LINUX_SOCK_DGRAM &&
 		linux_socket_option(fd, LINUX_SO_DOMAIN) == LINUX_PF_LOCAL;
+}
+
+bool socket_is_local(int fd)
+{
+	return linux_socket_option(fd, LINUX_SO_DOMAIN) == LINUX_PF_LOCAL;
+}
+
+bool socket_is_stream(int fd)
+{
+	return linux_socket_option(fd, LINUX_SO_TYPE) == LINUX_SOCK_STREAM;
+}
+
+bool socket_has_peer(int fd)
+{
+	struct sockaddr_fixup address;
+	int size = sizeof(address);
+#ifdef __NR_socketcall
+	return LINUX_SOCKETCALL(LINUX_SYS_GETPEERNAME, fd, (long)&address, (long)&size) == 0;
+#else
+	return LINUX_SYSCALL(__NR_getpeername, fd, &address, &size) == 0;
+#endif
+}
+
+bool socket_is_connected_datagram(int fd)
+{
+	return socket_has_peer(fd) && linux_socket_option(fd, LINUX_SO_TYPE) == LINUX_SOCK_DGRAM;
 }
 
 unsigned long sockaddr_fixup_size_from_bsd(const void* bsd_sockaddr, int bsd_sockaddr_len) {
