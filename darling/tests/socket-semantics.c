@@ -135,10 +135,12 @@ static void connected_datagram(void) {
   CHECK(sendto(stream[0], "x", 1, 0, (struct sockaddr *)&to, sizeof(to)) == 1);
 }
 
-static void shut_down_reading(int fds[2], int how) {
+static void shut_down_reading(int fds[2], int how, int fill) {
   char data[6000] = "", buffer[16]; // less than a local socket holds
   int queued = -1;
   CHECK(write(fds[1], data, sizeof(data)) == sizeof(data));
+  while (fill && send(fds[1], data, sizeof(data), MSG_DONTWAIT) > 0)
+    ;
   CHECK(recv(fds[0], buffer, sizeof(buffer), MSG_PEEK) == sizeof(buffer));
   usleep(50000);
   CHECK(shutdown(fds[0], how) == 0);
@@ -161,9 +163,9 @@ int main(void) {
   int hows[] = {SHUT_RD, SHUT_RDWR};
   for (int i = 0; i < 2; i++) {
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
-    shut_down_reading(fds, hows[i]);
+    shut_down_reading(fds, hows[i], 1);
     tcp_pair(fds);
-    shut_down_reading(fds, hows[i]);
+    shut_down_reading(fds, hows[i], 0);
   }
   // Closing the write side keeps what the peer sent.
   tcp_pair(fds);

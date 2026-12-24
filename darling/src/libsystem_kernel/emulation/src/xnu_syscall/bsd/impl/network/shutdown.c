@@ -1,5 +1,6 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/network/shutdown.h>
 
+#include <limits.h>
 #include <stddef.h>
 #include <sys/socket.h>
 
@@ -13,7 +14,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 
 // Darwin drops what is queued when a stream's read side is shut down; Linux still returns it.
-// At most a full receive buffer: a TCP peer may keep sending.
+// A local peer cannot send anymore. A TCP peer can, so there it is at most a full receive buffer.
 static void discard_queued_data(int fd)
 {
 	char buffer[4096];
@@ -22,7 +23,8 @@ static void discard_queued_data(int fd)
 	if (linux_socket_option(fd, LINUX_SO_TYPE) != LINUX_SOCK_STREAM)
 		return;
 
-	for (left = linux_socket_option(fd, LINUX_SO_RCVBUF); left > 0; left -= count) {
+	left = linux_socket_option(fd, LINUX_SO_DOMAIN) == LINUX_PF_LOCAL ? INT_MAX : linux_socket_option(fd, LINUX_SO_RCVBUF);
+	for (; left > 0; left -= count) {
 #ifdef __NR_socketcall
 		count = LINUX_SOCKETCALL(LINUX_SYS_RECVFROM, fd, (long)buffer, sizeof(buffer), LINUX_MSG_DONTWAIT, 0, 0);
 #else
