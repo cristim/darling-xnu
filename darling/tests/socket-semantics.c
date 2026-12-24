@@ -1,6 +1,7 @@
 // CFLAGS:
 // Sockets where Linux differs from Darwin, and SIGINFO. The values are those of macOS 15.
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
@@ -139,7 +140,8 @@ static void shut_down_reading(int fds[2], int how, int fill) {
   char data[6000] = "", buffer[16]; // less than a local socket holds
   int queued = -1;
   CHECK(write(fds[1], data, sizeof(data)) == sizeof(data));
-  while (fill && send(fds[1], data, sizeof(data), MSG_DONTWAIT) > 0)
+  fcntl(fds[1], F_SETFL, O_NONBLOCK); // Darwin ignores MSG_DONTWAIT when sending
+  while (fill && write(fds[1], data, sizeof(data)) > 0)
     ;
   CHECK(recv(fds[0], buffer, sizeof(buffer), MSG_PEEK) == sizeof(buffer));
   usleep(50000);
@@ -157,6 +159,7 @@ int main(void) {
   int fds[2];
   char buffer[16];
 
+  setvbuf(stdout, NULL, _IONBF, 0);
   peer_credentials();
   connected_datagram();
 
