@@ -1,10 +1,37 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/network/shutdown.h>
 
+#include <stddef.h>
+#include <sys/socket.h>
+
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/network/duct.h>
+#include <darling/emulation/conversion/network/getsockopt.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/network/recvfrom.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+
+// Darwin drops what is queued when a stream's read side is shut down; Linux still returns it.
+// At most a full receive buffer: a TCP peer may keep sending.
+static void discard_queued_data(int fd)
+{
+	char buffer[4096];
+	int left, count;
+
+	if (linux_socket_option(fd, LINUX_SO_TYPE) != LINUX_SOCK_STREAM)
+		return;
+
+	for (left = linux_socket_option(fd, LINUX_SO_RCVBUF); left > 0; left -= count) {
+#ifdef __NR_socketcall
+		count = LINUX_SOCKETCALL(LINUX_SYS_RECVFROM, fd, buffer, sizeof(buffer), LINUX_MSG_DONTWAIT, NULL, NULL);
+#else
+		count = LINUX_SYSCALL(__NR_recvfrom, fd, buffer, sizeof(buffer), LINUX_MSG_DONTWAIT, NULL, NULL);
+#endif
+		if (count <= 0)
+			return;
+	}
+}
 
 long sys_shutdown(int fd, int how)
 {
@@ -18,6 +45,8 @@ long sys_shutdown(int fd, int how)
 
 	if (ret < 0)
 		ret = errno_linux_to_bsd(ret);
+	else if (how == SHUT_RD || how == SHUT_RDWR)
+		discard_queued_data(fd);
 
 	return ret;
 }

@@ -56,6 +56,10 @@ static long sys_sendmsg_common(int socket, const struct bsd_msghdr* msg, int fla
 			iovec_linux_release(&iov_copy);
 			return -EINVAL;
 		}
+		if (socket_is_connected_datagram(socket)) {
+			iovec_linux_release(&iov_copy);
+			return -EISCONN;
+		}
 
 		saddr = __builtin_alloca(sockaddr_fixup_size_from_bsd(msg->msg_name, msg->msg_namelen));
 		ret = sockaddr_fixup_from_bsd_for_call(saddr, msg->msg_name, msg->msg_namelen, &dir_fd);

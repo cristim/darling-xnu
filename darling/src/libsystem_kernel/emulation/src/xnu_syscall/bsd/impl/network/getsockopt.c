@@ -2,12 +2,15 @@
 
 #include <sys/socket.h>
 #include <sys/sys_domain.h>
+#include <sys/ucred.h>
+#include <sys/un.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/kernel_control.h>
 #include <stddef.h>
 #include <sys/errno.h>
 
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/conversion/errno.h>
+#include <darling/emulation/conversion/network/duct.h>
 #include <darling/emulation/conversion/network/getsockopt.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
@@ -15,7 +18,62 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/network/sockopt_extra.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
 
+#include <darlingserver/rpc.h>
+
 extern void* memcpy(void*, const void*, __SIZE_TYPE__);
+extern void* memset(void*, int, __SIZE_TYPE__);
+
+// LOCAL_PEERCRED and LOCAL_PEERPID/LOCAL_PEEREPID: who connected to, or listens on, a local socket.
+// The numbers are also those of IP options. Linux knows the peer's process; its ids are darlingserver's.
+static int local_peer_getsockopt(int fd, int optname, void* optval, int* optlen)
+{
+	struct { int pid, uid, gid; } peer;
+	struct xucred cred;
+	const void* value = &peer.pid;
+	int ret, size = sizeof(peer);
+
+	if (!optval || !optlen)
+		return -EFAULT;
+	if (*optlen < 0)
+		return -EINVAL;
+	if (optname == LOCAL_PEERCRED && socket_is_local_datagram(fd))
+		return -EINVAL;
+	// Linux has credentials for a listening socket too: its own.
+	if (!socket_has_peer(fd))
+		return -ENOTCONN;
+
+#ifdef __NR_socketcall
+	ret = LINUX_SOCKETCALL(LINUX_SYS_GETSOCKOPT, fd, LINUX_SOL_SOCKET, LINUX_SO_PEERCRED, (long)&peer, (long)&size, 0);
+#else
+	ret = LINUX_SYSCALL(__NR_getsockopt, fd, LINUX_SOL_SOCKET, LINUX_SO_PEERCRED, &peer, &size);
+#endif
+	if (ret < 0)
+		return errno_linux_to_bsd(ret);
+	// Linux records no credentials for connect() on a datagram socket, and a process of the host has no pid here.
+	if (peer.uid == -1 || (peer.pid == 0 && optname != LOCAL_PEERCRED))
+		return -ENOTCONN;
+
+	size = sizeof(peer.pid);
+	if (optname == LOCAL_PEERCRED)
+	{
+		// The host's ids are the right ones for a process of the host. For ours they are the ids now, not
+		// those at connect() as on macOS. One that has exited has none: an error, not our own ids.
+		if (peer.pid != 0 && dserver_rpc_process_uidgid(peer.pid, &peer.uid, &peer.gid) != 0)
+			return -ENOTCONN;
+		memset(&cred, 0, sizeof(cred));
+		cred.cr_version = XUCRED_VERSION;
+		cred.cr_uid = peer.uid;
+		cred.cr_ngroups = 1;
+		cred.cr_groups[0] = peer.gid;
+		value = &cred;
+		size = sizeof(cred);
+	}
+
+	if (*optlen > size)
+		*optlen = size;
+	memcpy(optval, value, *optlen);
+	return 0;
+}
 
 long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 {
@@ -67,6 +125,10 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
 	if ((level == BSD_SOL_SOCKET && optname == BSD_SO_RECV_ANYIF) ||
 		(level == 0 && (optname == BSD_IP_RECVIF || optname == BSD_IP_RECVDSTADDR_OPT)))
 		return sockopt_extra_get_flag(fd, level, optname, optval, optlen);
+
+	if (level == SOL_LOCAL && (optname == LOCAL_PEERCRED || optname == LOCAL_PEERPID || optname == LOCAL_PEEREPID)
+		&& linux_socket_option(fd, LINUX_SO_DOMAIN) == LINUX_PF_LOCAL)
+		return local_peer_getsockopt(fd, optname, optval, optlen);
 
 	linux_level = level;
 	linux_optname = optname;

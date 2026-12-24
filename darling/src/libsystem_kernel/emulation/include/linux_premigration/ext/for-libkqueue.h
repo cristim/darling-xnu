@@ -22,4 +22,8 @@ int _signal_watch_4libkqueue(int signum, int eventfd);
 VISIBLE
 void _signal_unwatch_4libkqueue(int signum, int eventfd);
 
+// Whether the write side of a stream socket was shut down, which epoll reports only as writable.
+VISIBLE
+int _socket_write_closed_4libkqueue(int fd);
+
 #endif // _DARLING_EMULATION_FOR_LIBKQUEUE_H_

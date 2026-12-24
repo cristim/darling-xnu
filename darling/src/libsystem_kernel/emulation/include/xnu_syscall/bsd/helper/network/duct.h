@@ -53,6 +53,11 @@ _Static_assert(sizeof(struct sockaddr_fixup) == SOCKADDR_FIXUP_LINUX_PATH_MAX + 
 
 // Local datagram sends fail on queue overflow on Darwin.
 bool socket_is_local_datagram(int fd);
+// An int option of Linux's SOL_SOCKET, or -1
+int linux_socket_option(int fd, int option);
+bool socket_has_peer(int fd);
+// Darwin refuses an address for a datagram socket that has a peer (EISCONN), Linux sends there.
+bool socket_is_connected_datagram(int fd);
 
 unsigned long sockaddr_fixup_size_from_bsd(const void* bsd_sockaddr, int bsd_sockaddr_len);
 int sockaddr_fixup_from_bsd(struct sockaddr_fixup* out, const void* bsd_sockaddr, int bsd_sockaddr_len);
