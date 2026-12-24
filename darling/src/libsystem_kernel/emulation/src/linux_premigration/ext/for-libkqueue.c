@@ -52,7 +52,7 @@ int _socket_write_closed_4libkqueue(int fd) {
 	if (linux_socket_option(fd, LINUX_SO_DOMAIN) == LINUX_PF_LOCAL) {
 		// A send of no bytes puts nothing in the stream, but it fails after the shutdown.
 #ifdef __NR_socketcall
-		return LINUX_SOCKETCALL(LINUX_SYS_SENDTO, fd, "", 0, LINUX_MSG_DONTWAIT | LINUX_MSG_NOSIGNAL, NULL, 0) == -LINUX_EPIPE;
+		return LINUX_SOCKETCALL(LINUX_SYS_SENDTO, fd, (long)"", 0, LINUX_MSG_DONTWAIT | LINUX_MSG_NOSIGNAL, 0, 0) == -LINUX_EPIPE;
 #else
 		return LINUX_SYSCALL(__NR_sendto, fd, "", 0, LINUX_MSG_DONTWAIT | LINUX_MSG_NOSIGNAL, NULL, 0) == -LINUX_EPIPE;
 #endif

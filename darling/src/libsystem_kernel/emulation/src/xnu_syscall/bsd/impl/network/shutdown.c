@@ -24,7 +24,7 @@ static void discard_queued_data(int fd)
 
 	for (left = linux_socket_option(fd, LINUX_SO_RCVBUF); left > 0; left -= count) {
 #ifdef __NR_socketcall
-		count = LINUX_SOCKETCALL(LINUX_SYS_RECVFROM, fd, buffer, sizeof(buffer), LINUX_MSG_DONTWAIT, NULL, NULL);
+		count = LINUX_SOCKETCALL(LINUX_SYS_RECVFROM, fd, (long)buffer, sizeof(buffer), LINUX_MSG_DONTWAIT, 0, 0);
 #else
 		count = LINUX_SYSCALL(__NR_recvfrom, fd, buffer, sizeof(buffer), LINUX_MSG_DONTWAIT, NULL, NULL);
 #endif
