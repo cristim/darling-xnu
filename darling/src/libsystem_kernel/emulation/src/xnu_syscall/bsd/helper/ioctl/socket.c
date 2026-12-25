@@ -313,7 +313,7 @@ static int neighbour_discovery_info(int fd, struct in6_ondireq* request)
 	request->ndi.linkmtu = mtu;
 	request->ndi.maxmtu = host_request.lifr_mtu;
 	request->ndi.basereachable = reachable;
-	request->ndi.reachable = reachable;
+	request->ndi.reachable = reachable / 1000; // in seconds, unlike the others
 	request->ndi.retrans = retransmit;
 	// xnu sets the first two on every interface.
 	request->ndi.flags = ND6_IFF_PERFORMNUD | ND6_IFF_DAD | (disabled ? ND6_IFF_IFDISABLED : 0);
