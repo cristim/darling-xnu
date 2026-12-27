@@ -73,7 +73,9 @@
 
 #include <arm/_types.h>
 #include <stdint.h>
+#ifdef __APPLE__
 #include <Availability.h>
+#endif
 #include <sys/cdefs.h>
 
 /* mldr and migcom are built for Linux, whose sys/cdefs.h has no such macro. */
