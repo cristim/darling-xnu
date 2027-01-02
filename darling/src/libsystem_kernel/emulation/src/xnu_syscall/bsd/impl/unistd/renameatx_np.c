@@ -12,6 +12,7 @@
 #include <darling/emulation/xnu_syscall/bsd/helper/stat/id_paths.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/xattr/appledouble.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/dot_name.h>
+#include <darling/emulation/xnu_syscall/bsd/helper/rename_spelling.h>
 
 extern char* strcpy(char* dst, const char* src);
 extern __SIZE_TYPE__ strlen(const char* s);
@@ -161,6 +162,8 @@ long sys_renameatx_np(int fromfd, const char* from, int tofd, const char* to, un
 		return darling_refuse_dot_name(vc.dfd, vc.path);
 	if (darling_last_component_dots(to))
 		return darling_refuse_dot_name(vc2.dfd, vc2.path);
+	if (linux_flags == 0)
+		darling_rename_keep_spelling(from, to, &vc, &vc2);
 
 	APPLEDOUBLE_LOCKS(locks);
 	int sidecars = appledouble_rename_begin(vc.dfd, vc.path, vc2.dfd, vc2.path, &locks);
