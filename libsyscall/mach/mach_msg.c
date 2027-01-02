@@ -72,7 +72,7 @@ extern int proc_importance_assertion_complete(uint64_t assertion_handle);
 
 #define LIBMACH_OPTIONS (MACH_SEND_INTERRUPT|MACH_RCV_INTERRUPT)
 
-#ifdef DARLING_HOST_XNU
+#if defined(DARLING_HOST_XNU) && !defined(__i386__)
 
 /*
  * A current XNU kills a send through the legacy traps in native programs, so every send of this library goes
@@ -390,6 +390,7 @@ mach_msg_size_t rcv_scatter_size;
 }
 
 
+#ifndef DARLING_HOST_XNU
 /*
  *	Routine:	mach_msg2_internal
  *	Purpose:
@@ -651,6 +652,7 @@ mach_msg2_internal(
 	return mach_msg2_overwrite(rcv_buf, option, 0, rcv_size, rcv_name, timeout32,
 	           (option & MACH_RCV_SYNC_WAIT) ? remote : MACH_PORT_NULL, rcv_buf, auxiliary);
 }
+#endif /* !DARLING_HOST_XNU */
 #endif /* DARLING_HOST_XNU */
 
 mach_msg_return_t

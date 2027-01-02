@@ -54,6 +54,10 @@
  */
 
 LEAF(___vfork, 0)
+#if defined(DARLING_HOST_XNU)
+	// Same as x86_64: route vfork through fork on real XNU hosts (vfork may raise SIGSYS).
+	jmp		___fork
+#else
 	GET_CURRENT_PID
 	movl		__current_pid, %eax
 0:
@@ -115,6 +119,7 @@ L2:
 	lock
 	incl		__current_pid
 	jmp		*%ecx
+#endif
 #endif
 
 #elif defined(__x86_64__)

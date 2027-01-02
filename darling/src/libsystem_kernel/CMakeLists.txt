@@ -52,7 +52,8 @@ if (DARLING_HOST_XNU)
 	# no sibling library exists in this build yet
 	add_circular(system_kernel FAT
 		OBJECTS
-			$<TARGET_OBJECTS:libsyscall_64>
+			$<IF:$<BOOL:${BUILD_TARGET_32BIT}>,$<TARGET_OBJECTS:libsyscall_32>,>
+			$<IF:$<BOOL:${BUILD_TARGET_64BIT}>,$<TARGET_OBJECTS:libsyscall_64>,>
 			$<TARGET_OBJECTS:libsyscall>
 			${libsyscall_pre1050_objects}
 			$<TARGET_OBJECTS:libsyscall_dynamic>

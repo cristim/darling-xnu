@@ -118,7 +118,7 @@
  * for the majority of syscalls which just return a value in %eax.
  */
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	/*
 	 * __darling_bsd_syscall does not set the carry flag; like the x86_64
 	 * entry, it returns -errno in %eax on failure. Turn that into the
@@ -201,7 +201,7 @@ LEAF(pseudo, 0)					;\
 	PSEUDO_INT(pseudo, name, nargs)			;\
 	ret
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 /* Return the raw -errno value, without the carry flag conversion. */
 #define ULOCK_RAW_SYSCALL(name)				\
 	movl	$ SYS_##name, %eax			;\
@@ -216,7 +216,7 @@ LEAF(pseudo, 0)					;\
 	UNIX_SYSCALL_SYSENTER
 #endif
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 /*
  * For calls that cannot fail, such as getuid. On i386 every 32-bit value
  * is a valid result for them, including those in -4095..-1 (uid -2 is
@@ -226,6 +226,12 @@ LEAF(pseudo, 0)					;\
 LEAF(pseudo, 0)						;\
 	movl	$ SYS_##name, %eax			;\
 	call	__darling_bsd_syscall			;\
+	ret
+#elif defined(DARLING_HOST_XNU)
+#define __SYSCALL_NOERROR(pseudo, name, nargs)		\
+LEAF(pseudo, 0)						;\
+	movl	$ SYS_##name, %eax			;\
+	UNIX_SYSCALL_SYSENTER				;\
 	ret
 #endif
 

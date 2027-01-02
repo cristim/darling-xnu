@@ -74,7 +74,7 @@
 /*
  * Syscall entry macros for use in libc:
  */
-#ifndef DARLING
+#if !defined(DARLING) || defined(DARLING_HOST_XNU)
 
 #define UNIX_SYSCALL_TRAP	\
 	int $(UNIX_INT)
@@ -93,7 +93,13 @@
 /*
  * Macro to generate Mach call stubs in libc:
  */
-#ifndef DARLING
+#if defined(DARLING_HOST_XNU)
+#define kernel_trap(trap_name,trap_number,number_args) \
+LEAF(_##trap_name,0) ;\
+	movl	$##trap_number, %eax	;\
+	int	$(MACH_INT)		;\
+END(_##trap_name)
+#elif !defined(DARLING)
 
 #define kernel_trap(trap_name,trap_number,number_args) \
 LEAF(_##trap_name,0) ;\

@@ -36,7 +36,7 @@ LEAF(___syscall, 0)
 	popl	%eax		// syscall number
 	pushl	%ecx
 	UNIX_SYSCALL_TRAP
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	// Darling dispatcher returns raw -errno, not a reliable CF.
 	DARLING_SYSCALL_RESULT_TO_CF
 #endif

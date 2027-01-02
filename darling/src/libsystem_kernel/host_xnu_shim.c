@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-_Static_assert(sizeof(long) == 8 && sizeof(int) == 4, "LP64 expected");
+_Static_assert((sizeof(long) == 8 || sizeof(long) == 4) && sizeof(int) == 4, "LP64 or ILP32 expected");
 
 struct tv { long sec; int usec; };
 extern int *__error(void);
@@ -17,7 +17,11 @@ extern void __libkernel_init(const void *fns, const char *envp[], const char *ap
 #define ERR_EINVAL 22
 #define ERR_ENAMETOOLONG 63
 #define ERR_ENOSYS 78
+#if defined(__x86_64__)
 #define LINUX_NR_GETCPU 309
+#elif defined(__i386__)
+#define LINUX_NR_GETCPU 318
+#endif
 #define LINUX_ENOSYS (-38)
 #define MAX_VCHROOT_PATH 1024
 
@@ -47,10 +51,10 @@ OUT int __darling_nanosleep(int cancelable, int64_t sec, int32_t nsec)
 	return (cancelable ? sel_c : sel)(0, 0, 0, 0, &t) ? *__error() : 0;
 }
 
-// The only Linux syscall remaining in guest libraries is getcpu (309 on x86_64): always report CPU/node 0.
+// The only Linux syscall remaining in guest libraries is getcpu (309 on x86_64, 318 on i386): always report CPU/node 0.
 OUT int __linux_syscall(int nr, unsigned *cpu, unsigned *node, ...)
 {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__i386__)
 	if (nr != LINUX_NR_GETCPU)
 		return LINUX_ENOSYS;
 	if (cpu)

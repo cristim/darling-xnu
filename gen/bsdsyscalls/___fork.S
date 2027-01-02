@@ -52,7 +52,7 @@ LEAF(___fork, 0)
 	subl  $28, %esp   // Align the stack, with 16 bytes of extra padding that we'll need
 
 	movl 	$ SYS_fork,%eax; 	// code for fork -> eax
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	// a failure comes back as -errno
 	call	__darling_bsd_syscall
 	cmpl	$-4095, %eax
@@ -69,7 +69,7 @@ LEAF(___fork, 0)
 	ret
 	
 L1:
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	// __darling_bsd_syscall returns 0 in the child and leaves %edx alone
 	testl	%eax, %eax
 	jnz	L2

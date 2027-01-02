@@ -67,7 +67,7 @@ LABEL(__sysenter_trap)
 _i386_get_ldt:
 	movl    $6,%eax
 	MACHDEP_SYSCALL_TRAP
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	DARLING_SYSCALL_RESULT_TO_CF
 #endif
 	jnb		2f
@@ -80,7 +80,7 @@ _i386_get_ldt:
 _i386_set_ldt:
 	movl    $5,%eax
 	MACHDEP_SYSCALL_TRAP
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 	DARLING_SYSCALL_RESULT_TO_CF
 #endif
 	jnb		2f

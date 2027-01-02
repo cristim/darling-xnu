@@ -166,9 +166,9 @@ _os_cpu_number(void)
 #endif // !DARLING
 }
 
-/* DARLING_GUEST_GS: the library of an x86_64 guest that an emulator runs. There gs is the guest's own, as on a Mac. */
-#if defined(DARLING_GUEST_GS) && !defined(__x86_64__)
-#error DARLING_GUEST_GS is only supported on x86_64
+/* DARLING_GUEST_GS: the library of an x86_64 or i386 guest that an emulator runs. There gs is the guest's own, as on a Mac. */
+#if defined(DARLING_GUEST_GS) && !defined(__x86_64__) && !defined(__i386__)
+#error DARLING_GUEST_GS is only supported on x86_64 and i386
 #endif
 #if defined(DARLING_HOST_XNU) && !defined(DARLING_GUEST_GS)
 

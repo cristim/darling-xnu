@@ -34,7 +34,7 @@ __SYSCALL(___lseek, lseek, 3)
 
 #elif defined(__i386__)
 
-#ifdef DARLING
+#if defined(DARLING) && !defined(DARLING_HOST_XNU)
 /*
  * The 64-bit offset comes back in %edx:%eax, so the 32-bit -errno test
  * of the generic stub could mistake an offset for an error. A failure
